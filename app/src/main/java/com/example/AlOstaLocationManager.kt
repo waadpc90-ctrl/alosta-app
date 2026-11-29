@@ -356,10 +356,10 @@ object AlOstaLocationManager {
         mainHandler.post {
             try {
                 if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                    lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1500L, 1f, listener, Looper.getMainLooper())
+                    lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1200L, 0f, listener, Looper.getMainLooper())
                 }
                 if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
-                    lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 2500L, 1f, listener, Looper.getMainLooper())
+                    lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 2000L, 0f, listener, Looper.getMainLooper())
                 }
             } catch (_: Exception) {
                 isOneShotListening = false
@@ -455,7 +455,7 @@ object AlOstaLocationManager {
         return try {
             val bestLocation = getLatestFreshLocation(appCtx)
             val now = System.currentTimeMillis()
-            if (bestLocation == null || (now - bestLocation.time) > 20_000L || bestLocation.accuracy > 50f) {
+            if (bestLocation == null || (now - bestLocation.time) > 8_000L || bestLocation.accuracy > 35f) {
                 requestOneShotFreshFix(appCtx)
             }
             if (bestLocation != null) {

@@ -248,7 +248,23 @@ test('matchWorkerAcrossProjects detects newly added project site and prioritizes
     );
     assert.equal(leftWithDegradedAcc.byId['proj_old'].inBounds, false, 'Worker 220m away with 90m accuracy must be detected as out-of-bounds');
     assert.equal(leftWithDegradedAcc.matched, null);
+
+    // 7. Nearest site MUST prioritize worker's assigned projects over a closer unassigned project & ignore unresolved isSavedLink placeholders
+    const mixedProjects = [
+        { id: 'proj_old', title: 'موقع سابق', location: '33.31520, 44.36610', radius: 150, workerIds: ['w1'] },
+        { id: 'proj_new', title: 'موقع جديد مضاف إليه', location: '33.29800, 44.42200', radius: 150, workerIds: ['w1'] },
+        { id: 'proj_unassigned_near', title: 'مشروع آخر غير مسند', location: '33.29600, 44.42200', radius: 150, workerIds: ['w99'] },
+        { id: 'proj_unresolved_link', title: 'رابط غير محلول', location: { lat: 33.29550, lng: 44.42200, isSavedLink: true }, radius: 150, workerIds: ['w1'] }
+    ];
+    const outsideNearNew = ActivityEngine.matchWorkerAcrossProjects(
+        { lat: 33.29550, lng: 44.42200, acc: 15 },
+        mixedProjects,
+        { workerId: 'w1', preferredProjectId: 'proj_old' }
+    );
+    assert.equal(outsideNearNew.matched, null, 'Unresolved isSavedLink placeholder must not falsely match');
+    assert.equal(outsideNearNew.nearest.project.id, 'proj_new', 'Nearest must pick closest assigned project (proj_new), not unassigned or old site');
 });
+
 
 
 

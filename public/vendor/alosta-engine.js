@@ -1281,8 +1281,12 @@
 
     const parseProjectCoords = (loc) => {
         if (!loc) return null;
-        if (typeof loc === 'object' && typeof loc.lat === 'number' && typeof loc.lng === 'number' && isFinite(loc.lat) && isFinite(loc.lng)) {
-            return { lat: loc.lat, lng: loc.lng };
+        if (typeof loc === 'object') {
+            if (loc.isSavedLink === true) return null;
+            if (typeof loc.lat === 'number' && typeof loc.lng === 'number' && isFinite(loc.lat) && isFinite(loc.lng)) {
+                return { lat: loc.lat, lng: loc.lng };
+            }
+            return null;
         }
         const raw = String(loc).trim();
         const patterns = [
@@ -1321,24 +1325,27 @@
         const evaluated = [];
         for (let i = 0; i < (projects || []).length; i++) {
             const p = projects[i];
-            if (!p || !p.id) continue;
+            if (!p || !p.id || p.location?.isSavedLink === true) continue;
             const pCoords = extractFn(p.location);
-            if (!pCoords || !isFinite(pCoords.lat) || !isFinite(pCoords.lng)) continue;
+            if (!pCoords || !isFinite(pCoords.lat) || !isFinite(pCoords.lng) || pCoords.isSavedLink === true) continue;
             const radius = Math.max(20, parseInt(p.radius, 10) || 150);
             const rawDist = haversineMeters(lat, lng, pCoords.lat, pCoords.lng);
             const accBuffer = Math.min(Math.max(0, acc), 45);
             const effectiveDist = Math.max(0, rawDist - accBuffer);
             const inBounds = effectiveDist <= radius;
-            const isAssigned = Boolean(workerId && Array.isArray(p.workerIds) && p.workerIds.includes(workerId));
-            const entry = { project: p, coords: pCoords, radius, rawDist, effectiveDist, inBounds, isAssigned };
+            const hasExplicitRoster = Array.isArray(p.workerIds) && p.workerIds.length > 0;
+            const isAssigned = Boolean(workerId && hasExplicitRoster && p.workerIds.includes(workerId));
+            const isRestrictedToOthers = Boolean(workerId && hasExplicitRoster && !isAssigned);
+            const entry = { project: p, coords: pCoords, radius, rawDist, effectiveDist, inBounds, isAssigned, isRestrictedToOthers };
             evaluated.push(entry);
             result.byId[p.id] = entry;
         }
 
         if (evaluated.length === 0) return result;
 
-        // Sort: inside bounds first -> explicitly assigned first -> closest effective distance
+        // Sort: eligible first -> inside bounds first -> explicitly assigned first -> closest effective distance
         evaluated.sort((a, b) => {
+            if (a.isRestrictedToOthers !== b.isRestrictedToOthers) return a.isRestrictedToOthers ? 1 : -1;
             if (a.inBounds !== b.inBounds) return a.inBounds ? -1 : 1;
             if (a.isAssigned !== b.isAssigned) return a.isAssigned ? -1 : 1;
             if (a.effectiveDist !== b.effectiveDist) return a.effectiveDist - b.effectiveDist;
@@ -1346,12 +1353,15 @@
         });
 
         result.evaluated = evaluated;
-        const inBoundsList = evaluated.filter(e => e.inBounds);
+        const eligible = evaluated.filter(e => !e.isRestrictedToOthers);
+        const inBoundsList = eligible.filter(e => e.inBounds);
         if (inBoundsList.length > 0) {
             const prefMatch = preferredProjectId ? inBoundsList.find(e => e.project.id === preferredProjectId) : null;
             result.matched = (prefMatch && (!inBoundsList[0].isAssigned || prefMatch.isAssigned)) ? prefMatch : inBoundsList[0];
         }
-        const byDistance = evaluated.slice().sort((a, b) => a.rawDist - b.rawDist);
+        const hasAssigned = eligible.some(e => e.isAssigned);
+        const nearestPool = hasAssigned ? eligible.filter(e => e.isAssigned) : (eligible.length > 0 ? eligible : evaluated);
+        const byDistance = nearestPool.slice().sort((a, b) => a.rawDist - b.rawDist);
         result.nearest = byDistance[0] || null;
         return result;
     };

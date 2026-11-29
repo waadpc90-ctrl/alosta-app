@@ -3,7 +3,7 @@
             if (l) l.style.display = 'none';
         })();
 
-        const APP_VERSION = "1.0.28";
+        const APP_VERSION = "1.0.30";
 
         const firebaseConfig = { apiKey: "AIzaSyDpeicW_gpXfqeuur7g08nQ9Nr0DTIkoaM", authDomain: "craftsmanapp-3e46b.firebaseapp.com", projectId: "craftsmanapp-3e46b", storageBucket: "craftsmanapp-3e46b.firebasestorage.app", messagingSenderId: "567712814306", appId: "1:567712814306:web:f27769f9ce59af1a22fabb" };
 
@@ -12519,7 +12519,7 @@
 
         const WorkerApp = ({ worker, onLogout, addToast }) => {
             const { tr, lang } = useContext(AppContext);
-            const [d, setD] = useState({ atts: [], advs: [], matExps: [], pendingMats: [], assignedProjs: [], adminProjs: [] });
+            const [d, setD] = useState({ atts: [], advs: [], matExps: [], pendingMats: [], assignedProjs: [] });
             const [lW, setLW] = useState(worker);
             const [selectedProjId, setSelectedProjId] = useState(null);
             const [tA, setTA] = useState(null);
@@ -12680,91 +12680,61 @@
                         setJobAds(s.docs.map(x => ({ id: x.id, ...x.data() })));
                     }),
                 ];
-                if (lW.adminId) {
-                    us.push(
-                        db.collection('projects').where('adminId', '==', lW.adminId).limit(60).onSnapshot(s => {
-                            const adminProjs = s.docs.map(x => ({ id: x.id, ...x.data() }));
-                            setD(p => ({ ...p, adminProjs }));
-                        })
-                    );
-                }
                 return () => {
                     clearTimeout(wSyncTimer);
                     us.forEach(u => u && u());
                 };
-            }, [worker.id, lW.specialty, lW.adminId, jobAdsFetchLimit, workerHistoryLimit]);
-
-            const allProjects = useMemo(() => {
-                const map = new Map();
-                (d.assignedProjs || []).forEach(p => map.set(p.id, p));
-                (d.adminProjs || []).forEach(p => { if (!map.has(p.id)) map.set(p.id, p); });
-                return Array.from(map.values());
-            }, [d.assignedProjs, d.adminProjs]);
+            }, [worker.id, lW.specialty, jobAdsFetchLimit, workerHistoryLimit]);
 
             // Battery-optimized GPS: single check on load, continuous GPS radio ONLY while actively clocked in on shift
             const isWorkerShiftRunning = Boolean(tA && tA.date === todayStr() && tA.status !== 'absent' && tA.timeIn && !tA.timeOut);
             const [projectDistances, setProjectDistances] = useState({});
             const manualProjPickRef = useRef(false);
             const lastCoordsRef = useRef(null);
-            const knownProjectIdsRef = useRef(new Set());
+            const resolvedShortLinksRef = useRef(new Set());
+
+            // Contractor privacy: strictly expose ONLY projects where this worker is explicitly added in workerIds
+            const allProjects = useMemo(() => {
+                const selfId = String(lW?.id || worker?.id || '').trim();
+                const map = new Map();
+                (d.assignedProjs || []).forEach(p => {
+                    if (!p || !p.id) return;
+                    if (selfId && (!Array.isArray(p.workerIds) || !p.workerIds.includes(selfId))) return;
+                    map.set(p.id, p);
+                });
+                return Array.from(map.values()).sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0));
+            }, [d.assignedProjs, lW?.id, worker?.id]);
+
+            const projectsGeoSignature = useMemo(() => {
+                return allProjects.map(p => {
+                    const c = extractCoords(p?.location);
+                    const coordStr = (c && !c.isSavedLink) ? `${c.lat.toFixed(5)},${c.lng.toFixed(5)}` : 'none';
+                    return `${p.id}:${parseInt(p.radius, 10) || 150}:${coordStr}`;
+                }).join('|');
+            }, [allProjects]);
+
+            // Auto-resolve any assigned project whose contractor saved an unresolved short Google Maps link
+            useEffect(() => {
+                if (!allProjects.length || !window.AndroidApp || typeof window.AndroidApp.resolveShortMapUrl !== 'function') return;
+                allProjects.forEach(p => {
+                    if (!p?.id || !p.location?.isSavedLink || resolvedShortLinksRef.current.has(p.id)) return;
+                    const rawLink = String(p.location.url || p.location.raw || '').trim();
+                    if (!rawLink) return;
+                    resolvedShortLinksRef.current.add(p.id);
+                    resolveLocationData(rawLink).then(resolved => {
+                        if (resolved && !resolved.isSavedLink) {
+                            db.collection('projects').doc(p.id).update({ location: resolved }).catch(() => {});
+                        }
+                    }).catch(() => {});
+                });
+            }, [allProjects]);
 
             const shiftProject = useMemo(() => {
                 if (!isWorkerShiftRunning || !tA?.projectId) return null;
                 return allProjects.find(p => p.id === tA.projectId) || null;
             }, [allProjects, isWorkerShiftRunning, tA?.projectId]);
 
-            useEffect(() => {
-                if (!allProjects.length) return;
-                const currentIds = new Set(allProjects.map(p => p.id));
-                const prevIds = knownProjectIdsRef.current;
-                const hasNewProject = prevIds.size > 0 && allProjects.some(p => !prevIds.has(p.id));
-                knownProjectIdsRef.current = currentIds;
-
-                // Ensure selectedProjId stays valid (seed with active shift project or first located project)
-                if (!selectedProjId || !currentIds.has(selectedProjId)) {
-                    const initial = (isWorkerShiftRunning && tA?.projectId && allProjects.find(p => p.id === tA.projectId))
-                        || allProjects.find(p => extractCoords(p.location))
-                        || allProjects[0];
-                    if (initial) setSelectedProjId(initial.id);
-                    return;
-                }
-
-                // When contractor adds a NEW project and assigns this worker to it, immediately re-compare all sites against live GPS!
-                if (hasNewProject && lastCoordsRef.current) {
-                    const scan = matchProjectsByCoords(lastCoordsRef.current, selectedProjId);
-                    setProjectDistances(scan.byId);
-                    if (scan.matched && scan.matched.project.id !== selectedProjId) {
-                        manualProjPickRef.current = false;
-                        setSelectedProjId(scan.matched.project.id);
-                        setLiveGps({
-                            coords: lastCoordsRef.current,
-                            rawDist: scan.matched.rawDist,
-                            effectiveDist: scan.matched.effectiveDist,
-                            inBounds: true,
-                            error: null,
-                            updatedAt: Date.now()
-                        });
-                    }
-                }
-            }, [allProjects, selectedProjId, isWorkerShiftRunning, tA?.projectId]);
-
-            // activeProject ALWAYS honors user's selectedProjId first (never snaps back to old clock-in project!)
-            const activeProject = useMemo(() => {
-                if (!allProjects.length) return null;
-                if (selectedProjId) {
-                    const picked = allProjects.find(p => p.id === selectedProjId);
-                    if (picked) return picked;
-                }
-                if (shiftProject) return shiftProject;
-                return allProjects.find(p => extractCoords(p.location)) || allProjects[0];
-            }, [allProjects, selectedProjId, shiftProject]);
-
-            const activeSiteCoords = useMemo(() => extractCoords(activeProject?.location), [activeProject]);
-            const allowedRadius = useMemo(() => parseInt(activeProject?.radius) || 150, [activeProject]);
-            const shiftSiteCoords = useMemo(() => extractCoords((shiftProject || activeProject)?.location), [shiftProject, activeProject]);
-            const shiftAllowedRadius = useMemo(() => parseInt((shiftProject || activeProject)?.radius) || 150, [shiftProject, activeProject]);
-
-            const matchProjectsByCoords = (coords, preferredId = selectedProjId) => {
+            const matchProjectsByCoords = (coords, preferredId = '') => {
                 if (window.AlOstaActivityEngine && typeof window.AlOstaActivityEngine.matchWorkerAcrossProjects === 'function') {
                     return window.AlOstaActivityEngine.matchWorkerAcrossProjects(coords, allProjects, {
                         workerId: lW.id || worker?.id || '',
@@ -12776,7 +12746,7 @@
                 const evaluated = [];
                 (allProjects || []).forEach(p => {
                     const pc = extractCoords(p?.location);
-                    if (!pc) return;
+                    if (!pc || pc.isSavedLink === true) return;
                     const rad = Math.max(20, parseInt(p.radius, 10) || 150);
                     const rd = calcDistance(coords.lat, coords.lng, pc.lat, pc.lng);
                     const ed = calcEffectiveDistance(coords.lat, coords.lng, pc.lat, pc.lng, coords.acc || 0);
@@ -12794,16 +12764,100 @@
                 });
                 evaluated.sort((a, b) => (a.inBounds !== b.inBounds ? (a.inBounds ? -1 : 1) : (a.isAssigned !== b.isAssigned ? (a.isAssigned ? -1 : 1) : a.effectiveDist - b.effectiveDist)));
                 const matched = evaluated.find(e => e.inBounds) || null;
-                const nearest = evaluated.slice().sort((a, b) => a.rawDist - b.rawDist)[0] || null;
+                const hasAssigned = evaluated.some(e => e.isAssigned);
+                const nearestPool = hasAssigned ? evaluated.filter(e => e.isAssigned) : evaluated;
+                const nearest = nearestPool.slice().sort((a, b) => a.rawDist - b.rawDist)[0] || null;
                 return { matched, nearest, evaluated, byId };
             };
+
+            useEffect(() => {
+                if (!allProjects.length) {
+                    if (selectedProjId !== null) setSelectedProjId(null);
+                    return;
+                }
+                const currentIds = new Set(allProjects.map(p => p.id));
+
+                // Whenever projects load, change, or update coordinates, immediately compare ALL assigned sites against live GPS!
+                if (lastCoordsRef.current) {
+                    const prefId = isWorkerShiftRunning ? (tA?.projectId || '') : '';
+                    const scan = matchProjectsByCoords(lastCoordsRef.current, prefId);
+                    setProjectDistances(scan.byId);
+                    if (scan.matched) {
+                        const currentEntry = selectedProjId ? scan.byId[selectedProjId] : null;
+                        if (!currentEntry || !currentEntry.inBounds || !manualProjPickRef.current) {
+                            manualProjPickRef.current = false;
+                            if (scan.matched.project.id !== selectedProjId) {
+                                setSelectedProjId(scan.matched.project.id);
+                            }
+                            setLiveGps({
+                                coords: lastCoordsRef.current,
+                                rawDist: scan.matched.rawDist,
+                                effectiveDist: scan.matched.effectiveDist,
+                                inBounds: true,
+                                error: null,
+                                updatedAt: Date.now()
+                            });
+                            return;
+                        }
+                    } else if (!isWorkerShiftRunning && scan.nearest) {
+                        const currentEntry = selectedProjId ? scan.byId[selectedProjId] : null;
+                        const shouldPickNearest = !selectedProjId || !currentIds.has(selectedProjId)
+                            || (!manualProjPickRef.current && (!currentEntry || scan.nearest.rawDist + 50 < currentEntry.rawDist));
+                        if (shouldPickNearest) {
+                            if (scan.nearest.project.id !== selectedProjId) {
+                                setSelectedProjId(scan.nearest.project.id);
+                            }
+                            setLiveGps({
+                                coords: lastCoordsRef.current,
+                                rawDist: scan.nearest.rawDist,
+                                effectiveDist: scan.nearest.effectiveDist,
+                                inBounds: scan.nearest.inBounds,
+                                error: null,
+                                updatedAt: Date.now()
+                            });
+                            return;
+                        }
+                    }
+                }
+
+                // Fallback seed when GPS hasn't resolved yet
+                if (!selectedProjId || !currentIds.has(selectedProjId)) {
+                    const initial = (isWorkerShiftRunning && tA?.projectId && allProjects.find(p => p.id === tA.projectId))
+                        || allProjects.find(p => { const c = extractCoords(p.location); return c && !c.isSavedLink; })
+                        || allProjects[0];
+                    if (initial) setSelectedProjId(initial.id);
+                }
+            }, [projectsGeoSignature, selectedProjId, isWorkerShiftRunning, tA?.projectId]);
+
+            // activeProject ALWAYS honors user's selectedProjId first (never snaps back to old clock-in project!)
+            const activeProject = useMemo(() => {
+                if (!allProjects.length) return null;
+                if (selectedProjId) {
+                    const picked = allProjects.find(p => p.id === selectedProjId);
+                    if (picked) return picked;
+                }
+                if (shiftProject) return shiftProject;
+                return allProjects.find(p => { const c = extractCoords(p.location); return c && !c.isSavedLink; }) || allProjects[0];
+            }, [allProjects, selectedProjId, shiftProject]);
+
+            const activeSiteCoords = useMemo(() => {
+                const c = extractCoords(activeProject?.location);
+                return (c && !c.isSavedLink) ? c : null;
+            }, [activeProject]);
+            const allowedRadius = useMemo(() => parseInt(activeProject?.radius) || 150, [activeProject]);
+            const shiftSiteCoords = useMemo(() => {
+                const c = extractCoords((shiftProject || activeProject)?.location);
+                return (c && !c.isSavedLink) ? c : null;
+            }, [shiftProject, activeProject]);
+            const shiftAllowedRadius = useMemo(() => parseInt((shiftProject || activeProject)?.radius) || 150, [shiftProject, activeProject]);
 
             const handleSelectProjectChange = (newProjId) => {
                 if (!newProjId) return;
                 manualProjPickRef.current = true;
                 setSelectedProjId(newProjId);
                 const chosen = allProjects.find(p => p.id === newProjId);
-                const chosenCoords = extractCoords(chosen?.location);
+                const rawChosenCoords = extractCoords(chosen?.location);
+                const chosenCoords = (rawChosenCoords && !rawChosenCoords.isSavedLink) ? rawChosenCoords : null;
                 const lastC = lastCoordsRef.current;
                 if (lastC && chosenCoords) {
                     const rad = parseInt(chosen?.radius) || 150;
@@ -12844,26 +12898,30 @@
                 lastCoordsRef.current = coords;
                 const nowMs = Date.now();
 
-                // Always compare live GPS across ALL assigned projects so multi-site workers immediately see which site they are at
-                const scan = matchProjectsByCoords(coords, activeProject?.id || '');
+                // Always compare live GPS across ALL assigned projects so multi-site workers immediately match the exact site they are at
+                const prefProjId = isWorkerShiftRunning ? (shiftProject?.id || activeProject?.id || '') : '';
+                const scan = matchProjectsByCoords(coords, prefProjId);
                 setProjectDistances(scan.byId);
 
                 let displayProj = activeProject;
                 let displayEntry = activeProject?.id ? (scan.byId[activeProject.id] || null) : null;
                 const allowAutoSwitch = options.forceAutoMatch === true || !manualProjPickRef.current;
 
-                if (allowAutoSwitch && scan.matched) {
-                    // Auto-select whichever assigned project site the worker is physically standing inside!
-                    if (!displayEntry || !displayEntry.inBounds || (options.forceAutoMatch && scan.matched.project.id !== activeProject?.id)) {
+                if (scan.matched) {
+                    // Always auto-switch into a physically matched assigned site whenever the currently displayed site is out-of-bounds
+                    // (even if the worker previously touched the dropdown on an old far site!)
+                    const currentlyOutOfDisplayed = !displayEntry || !displayEntry.inBounds;
+                    if (currentlyOutOfDisplayed || (allowAutoSwitch && options.forceAutoMatch && scan.matched.project.id !== activeProject?.id)) {
                         displayProj = scan.matched.project;
                         displayEntry = scan.matched;
+                        manualProjPickRef.current = false;
                         if (scan.matched.project.id !== selectedProjId) {
                             setSelectedProjId(scan.matched.project.id);
                         }
                     }
-                } else if (allowAutoSwitch && !isWorkerShiftRunning && !scan.matched && scan.nearest) {
-                    // Outside all sites and not manually pinned -> show closest assigned project instead of a far old project
-                    if (!displayEntry || scan.nearest.rawDist + 150 < displayEntry.rawDist) {
+                } else if (allowAutoSwitch && !isWorkerShiftRunning && scan.nearest) {
+                    // Outside all sites and not on shift -> show the CLOSEST assigned site instead of staying stuck on an old far site!
+                    if (!displayEntry || options.forceAutoMatch === true || scan.nearest.rawDist + 50 < displayEntry.rawDist) {
                         displayProj = scan.nearest.project;
                         displayEntry = scan.nearest;
                         if (scan.nearest.project.id !== selectedProjId) {
@@ -13044,7 +13102,7 @@
                         }
                     }
                 }
-                return { coords, rawDist, effectiveDist, inBounds, scan };
+                return { coords, rawDist, effectiveDist, inBounds, scan, displayProj, displayEntry };
             };
 
             const refreshLiveLocation = async (autoMatch = true) => {
@@ -13052,7 +13110,18 @@
                 if (autoMatch) manualProjPickRef.current = false;
                 try {
                     const pos = await requestGeolocation({ enableHighAccuracy: true, maximumAge: 0, forceFresh: true, timeout: 10000 });
-                    await evaluateWorkerPosition(pos, true, { forceAutoMatch: autoMatch });
+                    const res = await evaluateWorkerPosition(pos, true, { forceAutoMatch: autoMatch });
+                    if (autoMatch && res?.scan) {
+                        if (res.scan.matched?.project) {
+                            addToast(lang === 'ar'
+                                ? `✓ تم مطابقة موقعك مع مشروع «${res.scan.matched.project.title}» (${res.scan.matched.rawDist}م)`
+                                : `✓ Matched with "${res.scan.matched.project.title}" (${res.scan.matched.rawDist}m)`);
+                        } else if (res.scan.nearest?.project) {
+                            addToast(lang === 'ar'
+                                ? `📍 تم فحص ${res.scan.evaluated.length} موقع — الأقرب: «${res.scan.nearest.project.title}» (${res.scan.nearest.rawDist}م)`
+                                : `📍 Scanned ${res.scan.evaluated.length} sites — nearest: "${res.scan.nearest.project.title}" (${res.scan.nearest.rawDist}m)`);
+                        }
+                    }
                 } catch (err) {
                     setLiveGps(p => ({ ...p, error: err.message || 'GPS Error', updatedAt: Date.now() }));
                 } finally {
@@ -13136,18 +13205,31 @@
             useEffect(() => {
                 let watchId = null;
                 let intervalId = null;
+                let lastResumePollAt = 0;
 
-                const pollGps = () => {
-                    requestGeolocation({ enableHighAccuracy: true, maximumAge: 0, forceFresh: isWorkerShiftRunning, timeout: 9000 })
-                        .then(pos => evaluateWorkerPositionRef.current(pos, true))
+                const pollGps = (forceMatch = false) => {
+                    requestGeolocation({ enableHighAccuracy: true, maximumAge: 0, forceFresh: true, timeout: 9000 })
+                        .then(pos => evaluateWorkerPositionRef.current(pos, true, { forceAutoMatch: forceMatch }))
                         .catch(() => { });
                 };
 
-                pollGps();
+                pollGps(!isWorkerShiftRunning);
+
+                // Re-match worker against all assigned project sites whenever the app resumes from background (e.g. next morning at a new site!)
+                const handleResumeScan = () => {
+                    if (document.visibilityState === 'hidden') return;
+                    const now = Date.now();
+                    if (now - lastResumePollAt < 12000) return;
+                    lastResumePollAt = now;
+                    if (!isWorkerShiftRunning) manualProjPickRef.current = false;
+                    pollGps(!isWorkerShiftRunning);
+                };
+                document.addEventListener('visibilitychange', handleResumeScan);
+                window.addEventListener('focus', handleResumeScan);
 
                 // Only keep continuous polling & watchPosition alive while the worker is clocked-in on shift
                 if (isWorkerShiftRunning) {
-                    intervalId = setInterval(pollGps, 12000);
+                    intervalId = setInterval(() => pollGps(false), 12000);
                     if (navigator.geolocation && navigator.geolocation.watchPosition) {
                         try {
                             watchId = navigator.geolocation.watchPosition(
@@ -13160,12 +13242,14 @@
                 }
 
                 return () => {
+                    document.removeEventListener('visibilitychange', handleResumeScan);
+                    window.removeEventListener('focus', handleResumeScan);
                     if (intervalId) clearInterval(intervalId);
                     if (watchId !== null && navigator.geolocation) {
                         try { navigator.geolocation.clearWatch(watchId); } catch (e) { }
                     }
                 };
-            }, [activeProject?.id, activeSiteCoords?.lat, activeSiteCoords?.lng, allowedRadius, isWorkerShiftRunning, tA?.id, tA?.projectId, tA?.timeIn, tA?.timeOut, shiftProject?.id, shiftSiteCoords?.lat, shiftSiteCoords?.lng, shiftAllowedRadius, allProjects.length]);
+            }, [projectsGeoSignature, activeProject?.id, activeSiteCoords?.lat, activeSiteCoords?.lng, allowedRadius, isWorkerShiftRunning, tA?.id, tA?.projectId, tA?.timeIn, tA?.timeOut, shiftProject?.id, shiftSiteCoords?.lat, shiftSiteCoords?.lng, shiftAllowedRadius]);
 
             const unreadCount = (pendingReq ? 1 : 0) + marketRequests.length;
             useAppNotifications(unreadCount, 'نظام أستاذ وعد | الأسطة', lang === 'ar' ? 'لديك إشعارات أو عروض عمل جديدة' : 'You have new notifications or job offers');
@@ -13485,15 +13569,16 @@
             }, [isShiftActiveForSteps, lW.id, lW.specialty, tA?.id, lang]);
 
             const requestClockIn = async () => {
-                if (!activeProject) {
+                if (!allProjects.length) {
                     addToast(lang === 'ar' ? '⚠️ لا يمكن تسجيل الحضور: لم يتم إسنادك لأي مشروع بعد' : '⚠️ Cannot clock in: No assigned project yet');
                     return;
                 }
                 setGpsLoading(true);
+                manualProjPickRef.current = false;
                 try {
                     let pos = null;
                     try {
-                        pos = await requestGeolocation({ enableHighAccuracy: true, maximumAge: 0, timeout: 10000 });
+                        pos = await requestGeolocation({ enableHighAccuracy: true, maximumAge: 0, forceFresh: true, timeout: 10000 });
                     } catch (err) {
                         addToast(lang === 'ar'
                             ? '⚠️ لا يمكن تسجيل الحضور: يجب تفعيل خدمة الموقع (GPS) للتأكد من تواجدك في موقع العمل'
@@ -13503,15 +13588,16 @@
 
                     const evalRes = await evaluateWorkerPosition(pos, false, { forceAutoMatch: true });
                     const coords = evalRes.coords;
-                    const scan = evalRes.scan || matchProjectsByCoords(coords, activeProject?.id || '');
+                    const scan = evalRes.scan || matchProjectsByCoords(coords, '');
 
-                    let targetProj = activeProject;
-                    let targetSiteCoords = activeSiteCoords;
-                    let targetRadius = allowedRadius;
+                    let targetProj = evalRes.displayProj || activeProject;
+                    let targetSiteCoords = evalRes.displayEntry?.coords || activeSiteCoords;
+                    let targetRadius = evalRes.displayEntry?.radius || allowedRadius;
                     let rawDist = evalRes.rawDist;
                     let inBounds = evalRes.inBounds;
 
-                    // Multi-site comparison: if worker is physically inside ANY assigned project site, match that exact project!
+                    // Multi-site comparison across ALL assigned projects: match exact site the worker is physically at,
+                    // or switch to the CLOSEST assigned site (never stay stuck on a previous far site!)
                     if (scan.matched) {
                         targetProj = scan.matched.project;
                         targetSiteCoords = scan.matched.coords;
@@ -13520,18 +13606,19 @@
                         inBounds = true;
                         setSelectedProjId(scan.matched.project.id);
                         setLiveGps({ coords, rawDist: scan.matched.rawDist, effectiveDist: scan.matched.effectiveDist, inBounds: true, error: null, updatedAt: Date.now() });
-                    } else if (!targetSiteCoords && scan.nearest) {
+                    } else if (scan.nearest) {
                         targetProj = scan.nearest.project;
                         targetSiteCoords = scan.nearest.coords;
                         targetRadius = scan.nearest.radius;
                         rawDist = scan.nearest.rawDist;
                         inBounds = scan.nearest.inBounds;
                         setSelectedProjId(scan.nearest.project.id);
+                        setLiveGps({ coords, rawDist: scan.nearest.rawDist, effectiveDist: scan.nearest.effectiveDist, inBounds: scan.nearest.inBounds, error: null, updatedAt: Date.now() });
                     }
 
                     if (!targetSiteCoords) {
                         addToast(lang === 'ar'
-                            ? `⚠️ لا يمكن تسجيل الحضور: لم يحدد المقاول موقع المشروع "${targetProj?.title || ''}" على الخريطة بعد`
+                            ? `⚠️ لا يمكن تسجيل الحضور: لم يحدد المقاول إحداثيات GPS لأي من مشاريعك المضاف إليها بعد`
                             : '⚠️ Cannot clock in: Project GPS location has not been set by contractor yet');
                         return;
                     }
@@ -13539,9 +13626,10 @@
                     const distance = rawDist !== null && isFinite(rawDist) ? Math.round(rawDist) : null;
 
                     if (!inBounds) {
+                        const checkedCount = scan.evaluated?.length || 1;
                         addToast(lang === 'ar'
-                            ? `❌ لا يمكن تسجيل الحضور! يجب التواجد في موقع العمل ومطابقة موقع المشروع "${targetProj?.title || ''}" (يبعد عنك ${distance ?? '?'} متر - المسموح ${targetRadius} متر)`
-                            : `❌ Cannot clock in! You must be at "${targetProj?.title || 'Project Site'}" (Distance: ${distance ?? '?'}m, Allowed: ${targetRadius}m)`);
+                            ? `❌ أنت خارج نطاق جميع مواقعك (${checkedCount} موقع). الأقرب إليك «${targetProj?.title || ''}» على بعد ${distance ?? '?'} متر (المسموح ${targetRadius}م)`
+                            : `❌ Outside all ${checkedCount} assigned sites. Nearest is "${targetProj?.title || 'Project Site'}" (${distance ?? '?'}m away, allowed ${targetRadius}m)`);
                         return;
                     }
 
@@ -14187,6 +14275,22 @@
                             </div>
                         )}
 
+                        {allProjects.length === 0 && lW.adminId && !workerSyncing && (
+                            <div className="bg-white dark:bg-slate-800 p-4 rounded-3xl border border-dashed border-slate-300 dark:border-slate-700 text-center space-y-1.5 shadow-xs">
+                                <div className="w-10 h-10 rounded-2xl bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-400 mx-auto flex items-center justify-center">
+                                    <Icon name="map-pin" size={18} />
+                                </div>
+                                <p className="text-xs font-black text-slate-700 dark:text-slate-200">
+                                    {lang === 'ar' ? 'لا توجد مشاريع مضاف إليها حالياً' : 'No assigned projects yet'}
+                                </p>
+                                <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400 leading-relaxed">
+                                    {lang === 'ar'
+                                        ? 'لم يتم إضافتك إلى أي مشروع حالياً — اطلب من المقاول إضافتك ضمن كادر المشروع لتتمكن من تسجيل الدخول.'
+                                        : 'You have not been added to any project yet — ask your contractor to add you to a project crew to clock in.'}
+                                </p>
+                            </div>
+                        )}
+
                         <div className="animate-enter">
                             {tA && tA.timeOut ? (
                                 <div className="bg-slate-200/80 dark:bg-slate-800 p-6 rounded-[2rem] text-center font-bold text-slate-500 dark:text-slate-400 border border-slate-300 dark:border-slate-700">
@@ -14232,13 +14336,15 @@
                                         <Icon name="fingerprint" size={38} />
                                         <span>{gpsLoading ? (lang === 'ar' ? 'جاري فحص تطابق موقع المشروع...' : 'Verifying site location...') : tr('clockIn')}</span>
                                         <span className="text-[11px] font-bold opacity-90 px-3 py-0.5 rounded-full bg-black/20">
-                                            {!activeSiteCoords
-                                                ? (lang === 'ar' ? '⚠️ يجب تحديد موقع المشروع من قبل المقاول أولاً' : '⚠️ Project GPS location required')
-                                                : liveGps.inBounds === true
-                                                    ? (lang === 'ar' ? `✓ موقعك متطابق مع موقع العمل (${liveGps.rawDist}م)` : `✓ On-site location matched (${liveGps.rawDist}m)`)
-                                                    : liveGps.inBounds === false
-                                                        ? (lang === 'ar' ? `⚠️ أنت خارج موقع المشروع (${liveGps.rawDist}م) - اضغط لإعادة الفحص عند الوصول` : `⚠️ Outside project site (${liveGps.rawDist}m)`)
-                                                        : (lang === 'ar' ? 'يشترط التواجد الفعلي في موقع المشروع لتسجيل الدخول' : 'Must be physically at project site to clock in')}
+                                            {!allProjects.length
+                                                ? (lang === 'ar' ? '⚠️ لم يتم إضافتك إلى أي مشروع من قبل المقاول بعد' : '⚠️ Not added to any project yet')
+                                                : !activeSiteCoords
+                                                    ? (lang === 'ar' ? '⚠️ يجب تحديد موقع المشروع من قبل المقاول أولاً' : '⚠️ Project GPS location required')
+                                                    : liveGps.inBounds === true
+                                                        ? (lang === 'ar' ? `✓ موقعك متطابق مع موقع العمل (${liveGps.rawDist}م)` : `✓ On-site location matched (${liveGps.rawDist}m)`)
+                                                        : liveGps.inBounds === false
+                                                            ? (lang === 'ar' ? `⚠️ أنت خارج موقع المشروع (${liveGps.rawDist}م) - اضغط لإعادة الفحص عند الوصول` : `⚠️ Outside project site (${liveGps.rawDist}m)`)
+                                                            : (lang === 'ar' ? 'يشترط التواجد الفعلي في موقع المشروع لتسجيل الدخول' : 'Must be physically at project site to clock in')}
                                         </span>
                                     </button>
                                 </div>
