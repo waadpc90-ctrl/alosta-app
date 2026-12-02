@@ -1,5 +1,5 @@
         // =========================================================================
-        // AL-OSTA PLATFORM CENTRAL DASHBOARD (v1.0.33 — COMPLETE EDITION)
+        // AL-OSTA PLATFORM CENTRAL DASHBOARD (v1.0.34 — COMPLETE EDITION)
         // Full 5-Tab Cloud Administration Suite + StoreOwnerPortal:
         // 1. 👷 المقاولون (admins) — CRUD, Pro Plans, Projects/Workers Count, Password Reset, WhatsApp
         // 2. 🛠️ العمال والحرفيون (workers) — CRUD, Pro Verification, Login Codes, Wages, Ratings
@@ -17,7 +17,7 @@
             if (l) l.style.display = 'none';
         })();
 
-        const APP_VERSION = "1.0.33";
+        const APP_VERSION = "1.0.34";
         const { useState, useEffect, useMemo, useRef } = React;
 
         const firebaseConfig = {
