@@ -263,6 +263,36 @@ test('matchWorkerAcrossProjects detects newly added project site and prioritizes
     );
     assert.equal(outsideNearNew.matched, null, 'Unresolved isSavedLink placeholder must not falsely match');
     assert.equal(outsideNearNew.nearest.project.id, 'proj_new', 'Nearest must pick closest assigned project (proj_new), not unassigned or old site');
+
+    // 8. Google Maps exact pin (!3d!4d) MUST take priority over map camera viewport center (@lat,lng)
+    const mapsUrlProjects = [
+        {
+            id: 'proj_camera_far_pin_here',
+            title: 'موقع حي الجامعة',
+            location: 'https://www.google.com/maps/place/Test/@33.31520,44.36610,14z/data=!4m6!3m5!1s0x0:0x0!8m2!3d33.30950!4d44.28950!16s',
+            radius: 150,
+            workerIds: ['w1']
+        },
+        {
+            id: 'proj_legacy_obj_with_pin',
+            title: 'موقع الكرادة',
+            location: {
+                lat: 33.31520,
+                lng: 44.36610,
+                url: 'https://www.google.com/maps/place/Test/@33.31520,44.36610,14z/data=!8m2!3d33.29800!4d44.42200'
+            },
+            radius: 150,
+            workerIds: ['w1']
+        }
+    ];
+    const pinMatch = ActivityEngine.matchWorkerAcrossProjects(
+        { lat: 33.30952, lng: 44.28952, acc: 10 },
+        mapsUrlProjects,
+        { workerId: 'w1' }
+    );
+    assert.ok(pinMatch.matched, 'Exact !3d!4d pin coordinate must match even when @ viewport is 7km away');
+    assert.equal(pinMatch.matched.project.id, 'proj_camera_far_pin_here');
+    assert.ok(pinMatch.byId['proj_legacy_obj_with_pin'].rawDist > 10000, 'Legacy object with !3d!4d in url must resolve exact pin instead of stale @ viewport lat/lng');
 });
 
 

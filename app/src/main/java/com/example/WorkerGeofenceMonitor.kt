@@ -353,6 +353,14 @@ object WorkerGeofenceMonitor {
                         "⚠️ تنبيه: ابتعدت عن موقع العمل!",
                         "أنت الآن على بعد ${eval.rawDistMeters} متر عن \"$siteLabel\". تم إشعار المقاول."
                     )
+                    val who = cfg.workerName.ifBlank { "أحد العمال" }
+                    AlOstaBackgroundNotifier.dispatchInstantCloudPush(
+                        appCtx,
+                        "contractor",
+                        cfg.adminId,
+                        "🚨 تنبيه مغادرة موقع العمل",
+                        "العامل $who غادر نطاق الموقع ($siteLabel) • المسافة ${eval.rawDistMeters}م"
+                    )
                 }
             } catch (_: Exception) {
             } finally {

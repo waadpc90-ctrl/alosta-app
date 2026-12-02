@@ -38,6 +38,7 @@ class WorkerShiftMonitorService : Service() {
                 AlOstaLocationManager.ensureShiftTrackingIfActive(applicationContext)
                 WorkerGeofenceMonitor.checkLatestLocation(applicationContext)
                 WorkerTelemetrySyncManager.syncIfDue(applicationContext, force = false)
+                AlOstaBackgroundNotifier.triggerImmediateCheckAsync(applicationContext)
                 val manager = getSystemService(NotificationManager::class.java)
                 manager?.notify(NOTIFICATION_ID, buildShiftNotification())
             } catch (_: Exception) {

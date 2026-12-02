@@ -1283,15 +1283,43 @@
         if (!loc) return null;
         if (typeof loc === 'object') {
             if (loc.isSavedLink === true) return null;
+            const linkText = String(loc.resolvedUrl || loc.url || loc.raw || '').trim();
+            if (linkText) {
+                const pin34 = linkText.match(/!3d(-?\d{1,2}\.\d+)!4d(-?\d{1,3}\.\d+)/);
+                if (pin34) {
+                    const pLat = parseFloat(pin34[1]), pLng = parseFloat(pin34[2]);
+                    if (isFinite(pLat) && isFinite(pLng) && Math.abs(pLat) <= 90 && Math.abs(pLng) <= 180) {
+                        return { lat: pLat, lng: pLng };
+                    }
+                }
+                const pin23 = linkText.match(/!2d(-?\d{1,3}\.\d+)!3d(-?\d{1,2}\.\d+)/);
+                if (pin23) {
+                    const pLng = parseFloat(pin23[1]), pLat = parseFloat(pin23[2]);
+                    if (isFinite(pLat) && isFinite(pLng) && Math.abs(pLat) <= 90 && Math.abs(pLng) <= 180) {
+                        return { lat: pLat, lng: pLng };
+                    }
+                }
+            }
             if (typeof loc.lat === 'number' && typeof loc.lng === 'number' && isFinite(loc.lat) && isFinite(loc.lng)) {
                 return { lat: loc.lat, lng: loc.lng };
             }
             return null;
         }
         const raw = String(loc).trim();
+        const pin34 = raw.match(/!3d(-?\d{1,2}\.\d+)!4d(-?\d{1,3}\.\d+)/);
+        if (pin34) {
+            const lat = parseFloat(pin34[1]), lng = parseFloat(pin34[2]);
+            if (isFinite(lat) && isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180) return { lat, lng };
+        }
+        const pin23 = raw.match(/!2d(-?\d{1,3}\.\d+)!3d(-?\d{1,2}\.\d+)/);
+        if (pin23) {
+            const lng = parseFloat(pin23[1]), lat = parseFloat(pin23[2]);
+            if (isFinite(lat) && isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180) return { lat, lng };
+        }
         const patterns = [
+            /[?&](?:q|ll|query|destination|daddr|saddr|loc)=(-?\d{1,2}\.\d+)\s*,\s*\+?(-?\d{1,3}\.\d+)/i,
+            /[?&]center=(-?\d{1,2}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)/i,
             /@(-?\d{1,2}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)/,
-            /[?&](?:q|ll|query|center|destination|daddr)=(-?\d{1,2}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)/i,
             /(-?\d{1,2}\.\d{3,})\s*,\s*(-?\d{1,3}\.\d{3,})/
         ];
         for (let i = 0; i < patterns.length; i++) {

@@ -1,5 +1,5 @@
         // =========================================================================
-        // AL-OSTA PLATFORM CENTRAL DASHBOARD (v1.0.30 — COMPLETE EDITION)
+        // AL-OSTA PLATFORM CENTRAL DASHBOARD (v1.0.32 — COMPLETE EDITION)
         // Full 5-Tab Cloud Administration Suite + StoreOwnerPortal:
         // 1. 👷 المقاولون (admins) — CRUD, Pro Plans, Projects/Workers Count, Password Reset, WhatsApp
         // 2. 🛠️ العمال والحرفيون (workers) — CRUD, Pro Verification, Login Codes, Wages, Ratings
@@ -17,7 +17,7 @@
             if (l) l.style.display = 'none';
         })();
 
-        const APP_VERSION = "1.0.30";
+        const APP_VERSION = "1.0.32";
         const { useState, useEffect, useMemo, useRef } = React;
 
         const firebaseConfig = {
@@ -555,19 +555,28 @@
             return { isUrlMode: false, storeId: raw, code: raw.toUpperCase() };
         };
 
-        // Parse Google Maps URL or "lat, lng" string into { lat, lng, raw, url }
+        // Parse Google Maps URL or "lat, lng" string into { lat, lng, raw, url } — prioritizing exact place pin (!3d!4d) over camera center (@)
         const parseLocationString = (rawInput = '') => {
             const s = String(rawInput || '').trim();
             if (!s) return null;
             let lat = null, lng = null;
-            const atMatch = s.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/);
-            const qMatch = s.match(/[?&](?:q|ll|query)=(-?\d+\.\d+),(-?\d+\.\d+)/);
             const dMatch = s.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/);
+            const revMatch = !dMatch ? s.match(/!2d(-?\d+\.\d+)!3d(-?\d+\.\d+)/) : null;
+            const qMatch = s.match(/[?&](?:q|ll|query|destination|daddr|saddr|loc)=(-?\d+\.\d+),(-?\d+\.\d+)/i);
+            const atMatch = s.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/);
             const pairMatch = s.match(/(-?\d{1,2}\.\d{3,})[,\s]+(-?\d{1,3}\.\d{3,})/);
-            const m = atMatch || qMatch || dMatch || pairMatch;
-            if (m) {
-                lat = parseFloat(m[1]);
-                lng = parseFloat(m[2]);
+            if (dMatch) {
+                lat = parseFloat(dMatch[1]);
+                lng = parseFloat(dMatch[2]);
+            } else if (revMatch) {
+                lng = parseFloat(revMatch[1]);
+                lat = parseFloat(revMatch[2]);
+            } else {
+                const m = qMatch || atMatch || pairMatch;
+                if (m) {
+                    lat = parseFloat(m[1]);
+                    lng = parseFloat(m[2]);
+                }
             }
             const url = /^https?:\/\//i.test(s)
                 ? s
@@ -1932,6 +1941,17 @@
                 if (parsed && parsed.lat !== null && parsed.lng !== null) {
                     setLocLat(String(parsed.lat));
                     setLocLng(String(parsed.lng));
+                    return;
+                }
+                if (/https?:\/\//i.test(val) && window.AndroidApp && typeof window.AndroidApp.resolveShortMapUrl === 'function') {
+                    try {
+                        const resJson = window.AndroidApp.resolveShortMapUrl(val);
+                        const resolved = resJson ? JSON.parse(resJson) : null;
+                        if (resolved && isFinite(resolved.lat) && isFinite(resolved.lng)) {
+                            setLocLat(String(resolved.lat));
+                            setLocLng(String(resolved.lng));
+                        }
+                    } catch (e) {}
                 }
             };
 
@@ -1994,6 +2014,21 @@
                     };
                 } else if (locInput.trim()) {
                     locationObj = parseLocationString(locInput.trim());
+                    if ((!locationObj || locationObj.lat === null || locationObj.lng === null) && /https?:\/\//i.test(locInput.trim()) && window.AndroidApp && typeof window.AndroidApp.resolveShortMapUrl === 'function') {
+                        try {
+                            const resJson = window.AndroidApp.resolveShortMapUrl(locInput.trim());
+                            const resolved = resJson ? JSON.parse(resJson) : null;
+                            if (resolved && isFinite(resolved.lat) && isFinite(resolved.lng)) {
+                                locationObj = {
+                                    lat: Number(resolved.lat),
+                                    lng: Number(resolved.lng),
+                                    raw: `${Number(resolved.lat).toFixed(6)}, ${Number(resolved.lng).toFixed(6)}`,
+                                    url: locInput.trim(),
+                                    resolvedUrl: resolved.resolvedUrl || locInput.trim()
+                                };
+                            }
+                        } catch (err) {}
+                    }
                 }
 
                 const cleanSections = customSections
@@ -2647,7 +2682,11 @@
                 proStoreAnnualPrice: 750000,
                 verifiedWorkerPrice: 5000,
                 verifiedWorkerAnnualPrice: 50000,
-                subscriptionWhatsapp: ''
+                subscriptionWhatsapp: '',
+                instantPushEnabled: true,
+                oneSignalAppId: '',
+                oneSignalRestKey: '',
+                ntfyTopicPrefix: 'alosta_iq_v32'
             });
             const [cloudAppConfig, setCloudAppConfig] = useState(null);
             const [isConfigDirty, setIsConfigDirty] = useState(false);
@@ -3437,7 +3476,7 @@
                 const cleanPortalUrl = String(appConfig.portalBaseUrl ?? '').trim() || 'https://waadpc90-ctrl.github.io/alosta-app/';
 
                 if (!cleanVersion) {
-                    setConfigSaveError('يرجى كتابة رقم الإصدار (مثال: 1.0.30) قبل الحفظ.');
+                    setConfigSaveError('يرجى كتابة رقم الإصدار (مثال: 1.0.31) قبل الحفظ.');
                     addToast('⚠️ يرجى كتابة رقم الإصدار قبل الحفظ', 'error');
                     return;
                 }
@@ -3490,6 +3529,10 @@
                         verifiedWorkerPrice: Math.max(0, Number(appConfig.verifiedWorkerPrice) || 5000),
                         verifiedWorkerAnnualPrice: Math.max(0, Number(appConfig.verifiedWorkerAnnualPrice) || 50000),
                         subscriptionWhatsapp: String(appConfig.subscriptionWhatsapp || '').trim(),
+                        instantPushEnabled: appConfig.instantPushEnabled !== false,
+                        oneSignalAppId: String(appConfig.oneSignalAppId || '').trim(),
+                        oneSignalRestKey: String(appConfig.oneSignalRestKey || '').trim(),
+                        ntfyTopicPrefix: String(appConfig.ntfyTopicPrefix || 'alosta_iq_v32').trim() || 'alosta_iq_v32',
                         updatedAt: new Date().toISOString()
                     };
 
@@ -4918,7 +4961,7 @@
                                                     dir="ltr"
                                                     value={appConfig.latestVersion ?? ''}
                                                     onChange={(e) => updateAppConfigFields({ latestVersion: e.target.value })}
-                                                    placeholder="1.0.30"
+                                                    placeholder="1.0.31"
                                                     className="flex-1 p-3 rounded-2xl bg-slate-950 border border-slate-800 focus:border-amber-400 focus:outline-none text-sm font-mono font-black text-amber-300"
                                                 />
                                                 <button
@@ -5041,6 +5084,68 @@
                                         <button type="button" disabled={savingId === 'app_config'} onClick={(e) => handleSaveAppConfig(e, 'stop')} className="py-3.5 px-4 rounded-2xl bg-rose-950/80 border border-rose-600/40 text-rose-200 font-black text-xs">
                                             ⏹️ إيقاف التحديث
                                         </button>
+                                    </div>
+                                </div>
+
+                                <div className="bg-slate-900 border border-amber-500/40 rounded-3xl p-5 space-y-4">
+                                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
+                                        <div>
+                                            <h2 className="font-black text-base text-amber-300">
+                                                ⚡ تسريع الإشعارات ومفاتيح الدفع اللحظي المجاني (Free Instant Push API Keys)
+                                            </h2>
+                                            <p className="text-[11px] font-bold text-slate-400 mt-0.5">
+                                                يعمل المحرك السريع مجاناً تلقائياً (فحص الخلفية كل 8-25 ثانية + قناة ntfy اللحظية بدون مفتاح)، ويمكنك إضافة مفاتيح OneSignal المجانية هنا لتعميمها تلقائياً على جميع الهواتف.
+                                            </p>
+                                        </div>
+                                        <span className="px-3 py-1 rounded-full bg-emerald-950/80 border border-emerald-500/40 text-emerald-300 text-[11px] font-black">
+                                            {appConfig.instantPushEnabled !== false ? '⚡ نشط مجاناً ✓' : '⏸️ موقوف'}
+                                        </span>
+                                    </div>
+
+                                    <label className="flex items-center justify-between p-3.5 rounded-2xl bg-slate-950 border border-slate-800">
+                                        <span className="text-xs font-black text-emerald-300">تفعيل الدفع اللحظي المجاني وتسريع إشعارات الخلفية لجميع المستخدمين</span>
+                                        <input
+                                            type="checkbox"
+                                            checked={appConfig.instantPushEnabled !== false}
+                                            onChange={(e) => updateAppConfigFields({ instantPushEnabled: e.target.checked })}
+                                            className="w-5 h-5"
+                                        />
+                                    </label>
+
+                                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                                        <div>
+                                            <label className="text-[11px] font-bold text-slate-400 block mb-1">OneSignal App ID (مجاني - اختياري)</label>
+                                            <input
+                                                type="text"
+                                                dir="ltr"
+                                                value={appConfig.oneSignalAppId ?? ''}
+                                                onChange={(e) => updateAppConfigFields({ oneSignalAppId: e.target.value })}
+                                                placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+                                                className="w-full p-3 rounded-2xl bg-slate-950 border border-slate-800 text-xs font-mono text-amber-300"
+                                            />
+                                        </div>
+                                        <div>
+                                            <label className="text-[11px] font-bold text-slate-400 block mb-1">OneSignal REST API Key (مجاني - اختياري)</label>
+                                            <input
+                                                type="password"
+                                                dir="ltr"
+                                                value={appConfig.oneSignalRestKey ?? ''}
+                                                onChange={(e) => updateAppConfigFields({ oneSignalRestKey: e.target.value })}
+                                                placeholder="os_v2_app_..."
+                                                className="w-full p-3 rounded-2xl bg-slate-950 border border-slate-800 text-xs font-mono text-amber-300"
+                                            />
+                                        </div>
+                                        <div>
+                                            <label className="text-[11px] font-bold text-slate-400 block mb-1">بادئة قناة الدفع المجانية (ntfy Relay)</label>
+                                            <input
+                                                type="text"
+                                                dir="ltr"
+                                                value={appConfig.ntfyTopicPrefix ?? 'alosta_iq_v32'}
+                                                onChange={(e) => updateAppConfigFields({ ntfyTopicPrefix: e.target.value })}
+                                                placeholder="alosta_iq_v32"
+                                                className="w-full p-3 rounded-2xl bg-slate-950 border border-slate-800 text-xs font-mono text-emerald-300"
+                                            />
+                                        </div>
                                     </div>
                                 </div>
 

@@ -429,34 +429,21 @@ class AndroidAppBridge(
     }
 
     private fun extractLatLngFromText(raw: String): Pair<Double, Double>? {
-        val decoded = try {
-            java.net.URLDecoder.decode(raw, "UTF-8")
-        } catch (_: Exception) {
-            raw
-        }
-        val patterns = listOf(
-            Regex("""@(-?\d{1,2}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)"""),
-            Regex("""!3d(-?\d{1,2}\.\d+)!4d(-?\d{1,3}\.\d+)"""),
-            Regex("""[?&](?:q|ll|query|center|destination|daddr)=(-?\d{1,2}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)""", RegexOption.IGNORE_CASE),
-            Regex("""/(?:place|search|dir)/[^/]*?(-?\d{1,2}\.\d+)\s*,\s*\+?(-?\d{1,3}\.\d+)""", RegexOption.IGNORE_CASE),
-            Regex("""staticmap\?[^"']*?center=(-?\d{1,2}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)""", RegexOption.IGNORE_CASE),
-            Regex("""\[null,null,(-?\d{1,2}\.\d+),(-?\d{1,3}\.\d+)\]""")
+        val decoded = try { java.net.URLDecoder.decode(raw, "UTF-8") } catch (_: Exception) { raw }
+        val orderedPatterns = listOf(
+            Regex("""!3d(-?\d{1,2}\.\d+)!4d(-?\d{1,3}\.\d+)""") to false,
+            Regex("""!2d(-?\d{1,3}\.\d+)!3d(-?\d{1,2}\.\d+)""") to true,
+            Regex("""[?&](?:q|ll|query|destination|daddr|saddr|loc)=(-?\d{1,2}\.\d+)\s*,\s*\+?(-?\d{1,3}\.\d+)""", RegexOption.IGNORE_CASE) to false,
+            Regex("""/(?:place|search|dir)/[^/]*?(-?\d{1,2}\.\d+)\s*,\s*\+?(-?\d{1,3}\.\d+)""", RegexOption.IGNORE_CASE) to false,
+            Regex("""\[null,null,(-?\d{1,2}\.\d+),(-?\d{1,3}\.\d+)\]""") to false,
+            Regex("""[?&]center=(-?\d{1,2}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)""", RegexOption.IGNORE_CASE) to false,
+            Regex("""staticmap\?[^"']*?center=(-?\d{1,2}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)""", RegexOption.IGNORE_CASE) to false,
+            Regex("""@(-?\d{1,2}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)""") to false
         )
-        for (p in patterns) {
-            val m = p.find(decoded) ?: p.find(raw)
-            if (m != null) {
-                val lat = m.groupValues[1].toDoubleOrNull()
-                val lng = m.groupValues[2].toDoubleOrNull()
-                if (lat != null && lng != null && kotlin.math.abs(lat) <= 90.0 && kotlin.math.abs(lng) <= 180.0) {
-                    return Pair(lat, lng)
-                }
-            }
-        }
-        val reversePattern = Regex("""!2d(-?\d{1,3}\.\d+)!3d(-?\d{1,2}\.\d+)""")
-        val revMatch = reversePattern.find(decoded) ?: reversePattern.find(raw)
-        if (revMatch != null) {
-            val lng = revMatch.groupValues[1].toDoubleOrNull()
-            val lat = revMatch.groupValues[2].toDoubleOrNull()
+        for ((p, rev) in orderedPatterns) {
+            val m = p.find(decoded) ?: p.find(raw) ?: continue
+            val lat = m.groupValues[if (rev) 2 else 1].toDoubleOrNull()
+            val lng = m.groupValues[if (rev) 1 else 2].toDoubleOrNull()
             if (lat != null && lng != null && kotlin.math.abs(lat) <= 90.0 && kotlin.math.abs(lng) <= 180.0) {
                 return Pair(lat, lng)
             }

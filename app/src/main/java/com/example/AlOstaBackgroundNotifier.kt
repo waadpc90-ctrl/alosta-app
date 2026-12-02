@@ -40,21 +40,28 @@ object AlOstaBackgroundNotifier {
     private const val KEY_SEEN_IDS = "seen_notif_ids"
     private const val KEY_LAST_OTA_KEY = "last_ota_notified_key"
     private const val KEY_QUICK_CHAIN_STEP = "quick_chain_step"
+    private const val KEY_ONESIGNAL_APP_ID = "onesignal_app_id"
+    private const val KEY_ONESIGNAL_REST_KEY = "onesignal_rest_key"
+    private const val KEY_NTFY_TOPIC_PREFIX = "ntfy_topic_prefix"
+    private const val KEY_INSTANT_PUSH_ENABLED = "instant_push_enabled"
 
     private const val JOB_ID = 4901
     private const val JOB_ID_QUICK = 4902
     private const val PERIODIC_INTERVAL_MS = 15L * 60L * 1000L // 15 minutes (Android JobScheduler min)
-    private const val QUICK_FIRST_MIN_LATENCY_MS = 30L * 1000L // 30s after app goes background
-    private const val QUICK_FIRST_MAX_LATENCY_MS = 75L * 1000L // Within 75s
-    private const val QUICK_CHAIN_MIN_LATENCY_MS = 180L * 1000L // Follow-up checks every 3 min
-    private const val QUICK_CHAIN_MAX_LATENCY_MS = 240L * 1000L // Within 4 min
-    private const val MAX_QUICK_CHAIN_STEPS = 10 // Covers first ~30 min rapidly before 15-min periodic takes over
-    private const val GLOBAL_CHECK_COOLDOWN_MS = 60L * 60L * 1000L // Check OTA + announcements once per hour
+    private const val QUICK_FIRST_MIN_LATENCY_MS = 8L * 1000L // 8s after app goes background (Turbo Instant Mode)
+    private const val QUICK_FIRST_MAX_LATENCY_MS = 18L * 1000L // Within 18s
+    private const val QUICK_CHAIN_MIN_LATENCY_MS = 25L * 1000L // Follow-up checks every 25s
+    private const val QUICK_CHAIN_MAX_LATENCY_MS = 45L * 1000L // Within 45s
+    private const val MAX_QUICK_CHAIN_STEPS = 60 // Continuous rapid sub-minute background delivery
+    private const val GLOBAL_CHECK_COOLDOWN_MS = 30L * 60L * 1000L // Check OTA + announcements + push keys every 30 min
     private const val FRESH_NOTIF_MAX_AGE_MS = 48L * 60L * 60L * 1000L // Never flood ancient (>48h) docs
     private const val MAX_SEEN_IDS = 180
     internal const val CHANNEL_ID = "al_osta_alerts_v2"
 
     private val notifIdSeq = AtomicInteger(5000)
+    private val immediatePollExecutor = Executors.newSingleThreadExecutor()
+    @Volatile
+    private var lastImmediatePollMs = 0L
 
     fun saveProfile(
         context: Context,
@@ -385,11 +392,99 @@ object AlOstaBackgroundNotifier {
             }
         }
 
-        // Chain follow-up quick rechecks while user remains in background (30s -> 3m -> 6m -> 9m -> 12m -> 15m)
+        // Chain follow-up quick rechecks while user remains in background (8s -> 25s -> 50s -> continuous fast mode)
         if (isQuickJob && allNetworkOk && !MainActivity.isAppInForeground) {
             scheduleQuickRecheck(context, resetChain = false)
         }
         return allNetworkOk
+    }
+
+    fun triggerImmediateCheckAsync(context: Context) {
+        if (context.packageName.contains("dashboard", ignoreCase = true)) return
+        if (MainActivity.isAppInForeground) return
+        val now = System.currentTimeMillis()
+        if ((now - lastImmediatePollMs) < 6_000L) return
+        lastImmediatePollMs = now
+        val appCtx = context.applicationContext
+        immediatePollExecutor.execute {
+            try {
+                runBackgroundPoll(appCtx, isQuickJob = false)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun dispatchInstantCloudPush(
+        context: Context,
+        targetRole: String,
+        targetUserId: String,
+        title: String,
+        body: String
+    ) {
+        val cleanId = targetUserId.trim()
+        if (cleanId.isEmpty()) return
+        val appCtx = context.applicationContext
+        immediatePollExecutor.execute {
+            try {
+                val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                val instantEnabled = prefs.getBoolean(KEY_INSTANT_PUSH_ENABLED, true)
+                if (!instantEnabled) return@execute
+
+                // 1) Optional Free OneSignal Push API Key Channel (when configured in Dashboard or App Settings)
+                val osAppId = prefs.getString(KEY_ONESIGNAL_APP_ID, "")?.trim().orEmpty()
+                val osRestKey = prefs.getString(KEY_ONESIGNAL_REST_KEY, "")?.trim().orEmpty()
+                if (osAppId.isNotEmpty() && osRestKey.isNotEmpty()) {
+                    try {
+                        val tagValue = "${targetRole.lowercase()}_$cleanId"
+                        val osPayload = JSONObject()
+                            .put("app_id", osAppId)
+                            .put("headings", JSONObject().put("en", title).put("ar", title))
+                            .put("contents", JSONObject().put("en", body).put("ar", body))
+                            .put("priority", 10)
+                            .put(
+                                "filters",
+                                JSONArray().put(
+                                    JSONObject()
+                                        .put("field", "tag")
+                                        .put("key", "alosta_target")
+                                        .put("relation", "=")
+                                        .put("value", tagValue)
+                                )
+                            )
+                        var conn: HttpURLConnection? = null
+                        try {
+                            conn = (URL("https://onesignal.com/api/v1/notifications").openConnection() as HttpURLConnection).apply {
+                                requestMethod = "POST"
+                                doOutput = true
+                                connectTimeout = 7000
+                                readTimeout = 7000
+                                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                                setRequestProperty("Authorization", "Basic $osRestKey")
+                            }
+                            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(osPayload.toString()) }
+                            conn.responseCode
+                        } finally {
+                            conn?.disconnect()
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
+
+                // 2) Built-in Zero-Key Free Instant Push Relay (ntfy.sh JSON topic wake)
+                try {
+                    val prefix = prefs.getString(KEY_NTFY_TOPIC_PREFIX, "alosta_iq_v32")?.trim().orEmpty().ifBlank { "alosta_iq_v32" }
+                    val safeTopic = "${prefix}_${targetRole.lowercase()}_$cleanId".replace(Regex("[^a-zA-Z0-9_-]"), "")
+                    val ntfyPayload = JSONObject()
+                        .put("topic", safeTopic)
+                        .put("title", title)
+                        .put("message", body)
+                        .put("priority", 4)
+                    httpPostJson("https://ntfy.sh", ntfyPayload.toString(), null)
+                } catch (_: Exception) {
+                }
+            } catch (_: Exception) {
+            }
+        }
     }
 
     private fun checkOtaUpdate(
@@ -403,6 +498,18 @@ object AlOstaBackgroundNotifier {
             val body = httpGet(url, null) ?: return
             val doc = JSONObject(body)
             val fields = doc.optJSONObject("fields") ?: return
+
+            // Sync Free Instant Push API keys from settings/app_config automatically
+            val osAppId = readStringField(fields, "oneSignalAppId")
+            val osRestKey = readStringField(fields, "oneSignalRestKey")
+            val ntfyPrefix = readStringField(fields, "ntfyTopicPrefix").ifBlank { "alosta_iq_v32" }
+            val instantEnabled = if (fields.has("instantPushEnabled")) readBoolField(fields, "instantPushEnabled") else true
+            prefs.edit()
+                .putString(KEY_ONESIGNAL_APP_ID, osAppId)
+                .putString(KEY_ONESIGNAL_REST_KEY, osRestKey)
+                .putString(KEY_NTFY_TOPIC_PREFIX, ntfyPrefix)
+                .putBoolean(KEY_INSTANT_PUSH_ENABLED, instantEnabled)
+                .apply()
 
             val stopUpdate = readBoolField(fields, "stopUpdate")
             if (stopUpdate) return

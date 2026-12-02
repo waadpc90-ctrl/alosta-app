@@ -3,7 +3,7 @@
             if (l) l.style.display = 'none';
         })();
 
-        const APP_VERSION = "1.0.30";
+        const APP_VERSION = "1.0.32";
 
         const firebaseConfig = { apiKey: "AIzaSyDpeicW_gpXfqeuur7g08nQ9Nr0DTIkoaM", authDomain: "craftsmanapp-3e46b.firebaseapp.com", projectId: "craftsmanapp-3e46b", storageBucket: "craftsmanapp-3e46b.firebasestorage.app", messagingSenderId: "567712814306", appId: "1:567712814306:web:f27769f9ce59af1a22fabb" };
 
@@ -1236,7 +1236,24 @@
         const extractCoords = (v) => {
             if (!v) return null;
             if (typeof v === 'object') {
-                if (v.lat !== undefined && v.lng !== undefined) {
+                const rawLink = String(v.resolvedUrl || v.url || v.raw || '').trim();
+                if (rawLink && !v.isSavedLink) {
+                    const pin34 = rawLink.match(/!3d(-?\d{1,2}\.\d+)!4d(-?\d{1,3}\.\d+)/);
+                    if (pin34) {
+                        const pLat = parseFloat(pin34[1]), pLng = parseFloat(pin34[2]);
+                        if (!isNaN(pLat) && !isNaN(pLng) && Math.abs(pLat) <= 90 && Math.abs(pLng) <= 180) {
+                            return { lat: pLat, lng: pLng, raw: v.raw || v.url || `${pLat.toFixed(6)}, ${pLng.toFixed(6)}`, url: v.url || extractUrlFromText(v.raw || ''), isSavedLink: false };
+                        }
+                    }
+                    const pin23 = rawLink.match(/!2d(-?\d{1,3}\.\d+)!3d(-?\d{1,2}\.\d+)/);
+                    if (pin23) {
+                        const pLng = parseFloat(pin23[1]), pLat = parseFloat(pin23[2]);
+                        if (!isNaN(pLat) && !isNaN(pLng) && Math.abs(pLat) <= 90 && Math.abs(pLng) <= 180) {
+                            return { lat: pLat, lng: pLng, raw: v.raw || v.url || `${pLat.toFixed(6)}, ${pLng.toFixed(6)}`, url: v.url || extractUrlFromText(v.raw || ''), isSavedLink: false };
+                        }
+                    }
+                }
+                if (v.lat !== undefined && v.lng !== undefined && v.lat !== null && v.lng !== null) {
                     const lat = parseFloat(normalizeDigits(v.lat));
                     const lng = parseFloat(normalizeDigits(v.lng));
                     if (!isNaN(lat) && !isNaN(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180) {
@@ -1249,8 +1266,8 @@
                         };
                     }
                 }
-                if (v.raw || v.url) {
-                    return extractCoords(v.raw || v.url);
+                if (v.resolvedUrl || v.raw || v.url) {
+                    return extractCoords(v.resolvedUrl || v.raw || v.url);
                 }
                 return null;
             }
@@ -1266,13 +1283,30 @@
                 return { lat: dms.lat, lng: dms.lng, raw: rawStr, url: foundUrl };
             }
 
+            // Priority 1: Exact pin coordinates (!3d!4d, !2d!3d, ?q=, geo:, /place/.../lat,lng, [null,null,lat,lng])
+            const exactPin34 = clean.match(/!3d(-?\d{1,2}\.\d+)!4d(-?\d{1,3}\.\d+)/);
+            if (exactPin34) {
+                const lat = parseFloat(exactPin34[1]), lng = parseFloat(exactPin34[2]);
+                if (!isNaN(lat) && !isNaN(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180) {
+                    return { lat, lng, raw: rawStr, url: foundUrl };
+                }
+            }
+            const revMatch = clean.match(/!2d(-?\d{1,3}\.\d+)!3d(-?\d{1,2}\.\d+)/);
+            if (revMatch) {
+                const lng = parseFloat(revMatch[1]), lat = parseFloat(revMatch[2]);
+                if (!isNaN(lat) && !isNaN(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180) {
+                    return { lat, lng, raw: rawStr, url: foundUrl };
+                }
+            }
+
+            // Priority 2: Explicit query/place/geo pins, then camera viewport center (@lat,lng) only as fallback
             const urlPatterns = [
-                /@(-?\d{1,2}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)/,
-                /[?&](?:q|ll|query|center|destination|daddr|saddr|loc)=(-?\d{1,2}\.\d+)\s*(?:,|%2C|\s+)\s*\+?(-?\d{1,3}\.\d+)/i,
-                /!3d(-?\d{1,2}\.\d+)!4d(-?\d{1,3}\.\d+)/,
-                /\/(?:place|search|dir)\/[^/]*?(-?\d{1,2}\.\d+)\s*,\s*\+?(-?\d{1,3}\.\d+)/i,
+                /[?&](?:q|ll|query|destination|daddr|saddr|loc)=(-?\d{1,2}\.\d+)\s*(?:,|%2C|\s+)\s*\+?(-?\d{1,3}\.\d+)/i,
                 /geo:(-?\d{1,2}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)/i,
+                /\/(?:place|search|dir)\/[^/]*?(-?\d{1,2}\.\d+)\s*,\s*\+?(-?\d{1,3}\.\d+)/i,
                 /\[null,null,(-?\d{1,2}\.\d+),(-?\d{1,3}\.\d+)\]/,
+                /[?&]center=(-?\d{1,2}\.\d+)\s*(?:,|%2C|\s+)\s*\+?(-?\d{1,3}\.\d+)/i,
+                /@(-?\d{1,2}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)/,
                 /(-?\d{1,2}\.\d+)\s*[,،\s/]+\s*\+?(-?\d{1,3}\.\d+)/
             ];
             for (const pattern of urlPatterns) {
@@ -1285,14 +1319,6 @@
                     }
                 }
             }
-            const revMatch = clean.match(/!2d(-?\d{1,3}\.\d+)!3d(-?\d{1,2}\.\d+)/);
-            if (revMatch) {
-                const lng = parseFloat(revMatch[1]);
-                const lat = parseFloat(revMatch[2]);
-                if (!isNaN(lat) && !isNaN(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180) {
-                    return { lat, lng, raw: rawStr, url: foundUrl };
-                }
-            }
             const matches = clean.match(/-?\d{1,3}\.\d+/g);
             if (matches && matches.length >= 2) {
                 const lat = parseFloat(matches[0]);
@@ -1302,6 +1328,15 @@
                 }
             }
             return null;
+        };
+
+        const extractRealCoords = (v, resolvedOverride = null) => {
+            if (resolvedOverride && isFinite(resolvedOverride.lat) && isFinite(resolvedOverride.lng) && resolvedOverride.isSavedLink !== true) {
+                return resolvedOverride;
+            }
+            const c = extractCoords(v);
+            if (!c || c.isSavedLink === true) return null;
+            return c;
         };
 
         const resolveLocationData = async (rawInput) => {
@@ -1534,6 +1569,173 @@
             return `0_${revTs}_${rand}`;
         };
 
+        // =========================================================================
+        // FREE INSTANT MULTI-CHANNEL PUSH ACCELERATOR (OneSignal Free API + ntfy.sh Zero-Key Relay)
+        // =========================================================================
+        const AlOstaInstantPush = (() => {
+            let cloudCfg = {
+                instantPushEnabled: true,
+                oneSignalAppId: '',
+                oneSignalRestKey: '',
+                ntfyTopicPrefix: 'alosta_iq_v32'
+            };
+            let activeSse = null;
+            let activeTopic = '';
+            let seenMsgIds = new Set();
+
+            const getEffectiveConfig = () => {
+                let localAppId = '';
+                let localRestKey = '';
+                let localEnabled = true;
+                try {
+                    localAppId = (localStorage.getItem('alosta_os_app_id') || '').trim();
+                    localRestKey = (localStorage.getItem('alosta_os_rest_key') || '').trim();
+                    const enRaw = localStorage.getItem('alosta_instant_push_enabled');
+                    if (enRaw === '0') localEnabled = false;
+                } catch (e) {}
+                return {
+                    enabled: localEnabled && (cloudCfg.instantPushEnabled !== false),
+                    oneSignalAppId: localAppId || String(cloudCfg.oneSignalAppId || '').trim(),
+                    oneSignalRestKey: localRestKey || String(cloudCfg.oneSignalRestKey || '').trim(),
+                    ntfyTopicPrefix: String(cloudCfg.ntfyTopicPrefix || 'alosta_iq_v32').trim() || 'alosta_iq_v32'
+                };
+            };
+
+            const buildSafeTopic = (prefix, role, userId) => {
+                const raw = `${prefix}_${String(role || '').toLowerCase()}_${String(userId || '').trim()}`;
+                return raw.replace(/[^a-zA-Z0-9_-]/g, '');
+            };
+
+            const syncCloudConfig = (cfg = {}) => {
+                if (!cfg || typeof cfg !== 'object') return;
+                cloudCfg = {
+                    ...cloudCfg,
+                    instantPushEnabled: cfg.instantPushEnabled !== false,
+                    oneSignalAppId: String(cfg.oneSignalAppId || cloudCfg.oneSignalAppId || '').trim(),
+                    oneSignalRestKey: String(cfg.oneSignalRestKey || cloudCfg.oneSignalRestKey || '').trim(),
+                    ntfyTopicPrefix: String(cfg.ntfyTopicPrefix || cloudCfg.ntfyTopicPrefix || 'alosta_iq_v32').trim()
+                };
+            };
+
+            const dispatch = async (targetRole, targetUserId, title, body) => {
+                const cleanId = String(targetUserId || '').trim();
+                if (!cleanId || !title) return false;
+                const cfg = getEffectiveConfig();
+                if (!cfg.enabled) return false;
+
+                const jobs = [];
+                // Channel 1: Optional Free OneSignal REST Push API Key
+                if (cfg.oneSignalAppId && cfg.oneSignalRestKey) {
+                    const tagVal = `${String(targetRole || '').toLowerCase()}_${cleanId}`;
+                    jobs.push(
+                        fetch('https://onesignal.com/api/v1/notifications', {
+                            method: 'POST',
+                            headers: {
+                                'Content-Type': 'application/json; charset=utf-8',
+                                'Authorization': `Basic ${cfg.oneSignalRestKey}`
+                            },
+                            body: JSON.stringify({
+                                app_id: cfg.oneSignalAppId,
+                                headings: { en: String(title), ar: String(title) },
+                                contents: { en: String(body || title), ar: String(body || title) },
+                                priority: 10,
+                                filters: [{ field: 'tag', key: 'alosta_target', relation: '=', value: tagVal }]
+                            })
+                        }).catch(() => null)
+                    );
+                }
+
+                // Channel 2: Built-in Zero-Key Free Instant Push Relay (ntfy.sh)
+                const topic = buildSafeTopic(cfg.ntfyTopicPrefix, targetRole, cleanId);
+                if (topic) {
+                    jobs.push(
+                        fetch('https://ntfy.sh', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({
+                                topic,
+                                title: String(title),
+                                message: String(body || title),
+                                priority: 4
+                            })
+                        }).catch(() => null)
+                    );
+                }
+
+                try {
+                    await Promise.all(jobs);
+                    return true;
+                } catch (e) {
+                    return false;
+                }
+            };
+
+            const subscribeLiveRelay = (role, userId) => {
+                const cleanId = String(userId || '').trim();
+                const cleanRole = String(role || '').toLowerCase();
+                if (!cleanId || (cleanRole !== 'contractor' && cleanRole !== 'worker')) return () => {};
+                const cfg = getEffectiveConfig();
+                if (!cfg.enabled || typeof window.EventSource !== 'function') return () => {};
+
+                const topic = buildSafeTopic(cfg.ntfyTopicPrefix, cleanRole, cleanId);
+                if (!topic) return () => {};
+                if (activeSse && activeTopic === topic) return () => {};
+                try { if (activeSse) activeSse.close(); } catch (e) {}
+
+                try {
+                    const sse = new EventSource(`https://ntfy.sh/${topic}/sse`);
+                    activeSse = sse;
+                    activeTopic = topic;
+                    sse.onmessage = (ev) => {
+                        try {
+                            const data = JSON.parse(ev.data || '{}');
+                            if (data.event && data.event !== 'message') return;
+                            const msgId = String(data.id || '');
+                            if (msgId && seenMsgIds.has(msgId)) return;
+                            if (msgId) seenMsgIds.add(msgId);
+                            const t = String(data.title || '🔔 إشعار فوري من الأسطة').trim();
+                            const b = String(data.message || '').trim();
+                            if (b || t) {
+                                triggerNativeNotification(t, b || t);
+                            }
+                        } catch (e) {}
+                    };
+                } catch (e) {}
+
+                return () => {
+                    try {
+                        if (activeSse) activeSse.close();
+                        activeSse = null;
+                        activeTopic = '';
+                    } catch (e) {}
+                };
+            };
+
+            const dispatchWorkerDecisionAlert = (r, decisionStatus) => {
+                if (!r || !r.workerId) return;
+                const approved = decisionStatus === 'approved';
+                const proj = r.projectTitle ? ` — ${r.projectTitle}` : '';
+                let title = approved ? '✅ تم اعتماد حضورك في الموقع' : '❌ تم رفض طلب تسجيل الحضور';
+                let body = approved
+                    ? `وافق المقاول على طلب تسجيل حضورك اليوم${proj}`
+                    : `رفض المقاول طلب تسجيل الحضور${proj}`;
+                if (r.type === 'worker_material') {
+                    title = approved ? '✅ تمت الموافقة على فاتورة المواد' : '❌ تم رفض فاتورة المواد';
+                    body = `${approved ? 'اعتمد' : 'رفض'} المقاول طلب المواد${r.item ? `: ${r.item}` : ''}${proj}`;
+                }
+                dispatch('worker', r.workerId, title, body);
+            };
+
+            return {
+                syncCloudConfig,
+                getEffectiveConfig,
+                dispatch,
+                subscribeLiveRelay,
+                dispatchWorkerDecisionAlert
+            };
+        })();
+        window.AlOstaInstantPush = AlOstaInstantPush;
+
         const sendContractorNotification = async (firestoreDb, payload = {}) => {
             if (!firestoreDb) return false;
             const cleanAdminId = String(payload.adminId || '').trim();
@@ -1548,6 +1750,10 @@
                 createdAt: payload.createdAt || nowMs,
                 timeIn: payload.timeIn || nowMs
             });
+            try {
+                const formatted = formatContractorNotifAlert(payload, 'ar');
+                AlOstaInstantPush.dispatch('contractor', cleanAdminId, formatted.title, formatted.body);
+            } catch (e) {}
             return docId;
         };
 
@@ -3457,8 +3663,8 @@
         ];
 
         const formatDistanceInfo = (storeLoc, refCoords, lang = 'ar') => {
-            const sCoords = extractCoords(storeLoc);
-            const rCoords = extractCoords(refCoords);
+            const sCoords = extractRealCoords(storeLoc);
+            const rCoords = extractRealCoords(refCoords);
             if (!sCoords || !rCoords) {
                 return {
                     hasGps: !!sCoords,
@@ -4135,6 +4341,11 @@
             const { lang, setLang, theme, setTheme } = useContext(AppContext);
             const [sunlight, setSunlight] = useState(() => localStorage.getItem('app_sunlight_mode') === '1');
             const [openSettings, setOpenSettings] = useState(false);
+            const [showPushKeyPanel, setShowPushKeyPanel] = useState(false);
+            const [osAppId, setOsAppId] = useState(() => localStorage.getItem('alosta_os_app_id') || '');
+            const [osRestKey, setOsRestKey] = useState(() => localStorage.getItem('alosta_os_rest_key') || '');
+            const [instantPushOn, setInstantPushOn] = useState(() => localStorage.getItem('alosta_instant_push_enabled') !== '0');
+            const [pushSavedMsg, setPushSavedMsg] = useState('');
             const [updateStatus, setUpdateStatus] = useState(() => (
                 window.__ALOSTA_UPDATE_STATUS || { available: false, serverVer: APP_VERSION, currentVer: APP_VERSION }
             ));
@@ -4267,6 +4478,112 @@
                                         {lang === 'ar' ? 'العربية' : 'English'}
                                     </span>
                                 </button>
+
+                                {/* 3.5 Free Instant Push Accelerator & Optional OneSignal API Keys */}
+                                <div className="rounded-2xl border border-amber-300/70 dark:border-amber-700/60 bg-amber-50/60 dark:bg-amber-950/25 p-3 space-y-2">
+                                    <div className="flex items-center justify-between gap-2">
+                                        <button
+                                            type="button"
+                                            onClick={() => { haptic(); setShowPushKeyPanel(v => !v); }}
+                                            className="flex items-center gap-2 text-right flex-1"
+                                        >
+                                            <div className="w-8 h-8 rounded-xl bg-amber-500 text-white flex items-center justify-center shrink-0">
+                                                <Icon name="zap" size={16} />
+                                            </div>
+                                            <div className="min-w-0 flex-1">
+                                                <span className="font-black text-[11px] text-slate-800 dark:text-amber-200 block">
+                                                    {lang === 'ar' ? '⚡ تسريع الإشعارات والدفع اللحظي المجاني' : '⚡ Free Instant Push Accelerator'}
+                                                </span>
+                                                <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 block">
+                                                    {instantPushOn
+                                                        ? (lang === 'ar' ? 'مفعّل مجاناً (فحص كل 8-25 ثانية + قناة لحظية)' : 'Active Free (8-25s Turbo + Instant Relay)')
+                                                        : (lang === 'ar' ? 'موقوف مؤقتاً' : 'Paused')}
+                                                </span>
+                                            </div>
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                haptic();
+                                                const next = !instantPushOn;
+                                                setInstantPushOn(next);
+                                                try { localStorage.setItem('alosta_instant_push_enabled', next ? '1' : '0'); } catch (e) {}
+                                            }}
+                                            className={`px-2.5 py-1 rounded-lg text-[10px] font-black ${instantPushOn ? 'bg-emerald-600 text-white' : 'bg-slate-200 dark:bg-slate-700 text-slate-500'}`}
+                                        >
+                                            {instantPushOn ? (lang === 'ar' ? 'مفعّل ✓' : 'ON') : (lang === 'ar' ? 'إيقاف' : 'OFF')}
+                                        </button>
+                                    </div>
+                                    <div className="flex items-center justify-between gap-1.5 pt-1">
+                                        <button
+                                            type="button"
+                                            onClick={() => { haptic(); setShowPushKeyPanel(v => !v); }}
+                                            className="text-[10px] font-black text-indigo-600 dark:text-indigo-300 underline"
+                                        >
+                                            {showPushKeyPanel
+                                                ? (lang === 'ar' ? 'إخفاء مفاتيح API الإضافية ▲' : 'Hide Extra API Keys ▲')
+                                                : (lang === 'ar' ? '🔑 إضافة مفتاح OneSignal API مجاني (اختياري) ▼' : '🔑 Add Free OneSignal API Key (Optional) ▼')}
+                                        </button>
+                                    </div>
+                                    {showPushKeyPanel && (
+                                        <div className="pt-2 border-t border-amber-200/70 dark:border-amber-800/50 space-y-2">
+                                            <p className="text-[10px] font-bold text-slate-600 dark:text-slate-300 leading-relaxed">
+                                                {lang === 'ar'
+                                                    ? 'المحرك اللحظي المجاني يعمل تلقائياً بدون مفاتيح. وإذا رغبت بإضافة مفاتيح OneSignal المجانية لتسريع إضافي، أدخلها هنا أو من الداشبورد:'
+                                                    : 'Built-in free push works automatically. Optionally add free OneSignal keys below:'}
+                                            </p>
+                                            <input
+                                                type="text"
+                                                dir="ltr"
+                                                value={osAppId}
+                                                onChange={e => setOsAppId(e.target.value)}
+                                                placeholder="OneSignal App ID (e.g. xxxxxxxx-xxxx-...)"
+                                                className="w-full p-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-mono text-slate-800 dark:text-slate-100"
+                                            />
+                                            <input
+                                                type="password"
+                                                dir="ltr"
+                                                value={osRestKey}
+                                                onChange={e => setOsRestKey(e.target.value)}
+                                                placeholder="OneSignal REST API Key"
+                                                className="w-full p-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-mono text-slate-800 dark:text-slate-100"
+                                            />
+                                            <div className="flex gap-1.5">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        haptic();
+                                                        try {
+                                                            localStorage.setItem('alosta_os_app_id', osAppId.trim());
+                                                            localStorage.setItem('alosta_os_rest_key', osRestKey.trim());
+                                                            setPushSavedMsg(lang === 'ar' ? '✓ تم حفظ المفاتيح وتفعيل الدفع الفوري' : '✓ Keys Saved');
+                                                            setTimeout(() => setPushSavedMsg(''), 3000);
+                                                        } catch (e) {}
+                                                    }}
+                                                    className="flex-1 py-2 px-3 rounded-xl bg-indigo-600 text-white font-black text-[11px]"
+                                                >
+                                                    {lang === 'ar' ? '💾 حفظ المفاتيح' : '💾 Save Keys'}
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        haptic();
+                                                        triggerNativeNotification(
+                                                            lang === 'ar' ? '⚡ اختبار الإشعار اللحظي السريع' : '⚡ Instant Push Test',
+                                                            lang === 'ar' ? 'محرك الإشعارات السريع في تطبيق الأسطة يعمل بنجاح!' : 'Instant push engine is working!'
+                                                        );
+                                                    }}
+                                                    className="py-2 px-3 rounded-xl bg-emerald-600 text-white font-black text-[11px]"
+                                                >
+                                                    {lang === 'ar' ? '🔔 تجربة' : '🔔 Test'}
+                                                </button>
+                                            </div>
+                                            {pushSavedMsg ? (
+                                                <p className="text-[10px] font-black text-emerald-600 dark:text-emerald-400 text-center">{pushSavedMsg}</p>
+                                            ) : null}
+                                        </div>
+                                    )}
+                                </div>
 
                                 {/* 4. Logout Button (When logged in) */}
                                 {onLogout && (
@@ -5310,26 +5627,68 @@
                 }
             };
 
-            // Sync reference project for proximity sorting
+            const [resolvedGeoCache, setResolvedGeoCache] = useState({});
+            const resolvedAdminLinksRef = useRef(new Set());
+            const lastAutoNearestKeyRef = useRef('');
+
+            // Sync reference project ONLY when user switches selectedProject/focusedProj (never clobber explicit __LIVE_GPS__ on projects snapshots!)
             useEffect(() => {
                 if (selectedProject?.id) {
                     setStoreRefProjId(selectedProject.id);
                 } else if (focusedProj?.id) {
                     setStoreRefProjId(focusedProj.id);
-                } else if (!storeRefProjId && data.projects.length > 0) {
-                    const withLoc = data.projects.find(p => extractCoords(p.location));
+                }
+            }, [selectedProject?.id, focusedProj?.id]);
+
+            useEffect(() => {
+                if (storeRefProjId === '__LIVE_GPS__') return;
+                const exists = storeRefProjId && data.projects.some(p => p.id === storeRefProjId);
+                if (!exists && data.projects.length > 0) {
+                    const withLoc = data.projects.find(p => extractRealCoords(p.location, resolvedGeoCache[`proj:${p.id}`]));
                     setStoreRefProjId((withLoc || data.projects[0]).id);
                 }
-            }, [selectedProject?.id, focusedProj?.id, data.projects]);
+            }, [data.projects, storeRefProjId, resolvedGeoCache]);
 
-            // Fetch contractor live GPS once when entering stores view or if reference project lacks GPS
+            // Fetch fresh high-accuracy contractor GPS when entering stores view or opening expense/order modals
             useEffect(() => {
                 if (view === 'stores' || modals.exp || modals.storeOrder) {
-                    requestGeolocation({ maximumAge: 15000, timeout: 6000 })
-                        .then(pos => setAdminLiveGps({ lat: pos.coords.latitude, lng: pos.coords.longitude }))
+                    requestGeolocation({ enableHighAccuracy: true, maximumAge: 0, forceFresh: true, timeout: 10000 })
+                        .then(pos => setAdminLiveGps({
+                            lat: pos.coords.latitude,
+                            lng: pos.coords.longitude,
+                            acc: Math.round(pos.coords.accuracy || 0),
+                            updatedAt: Date.now()
+                        }))
                         .catch(() => {});
                 }
             }, [view, modals.exp, modals.storeOrder]);
+
+            // Auto-resolve unresolved short Google Maps links (maps.app.goo.gl / isSavedLink) on projects & stores for exact proximity calculation
+            useEffect(() => {
+                if (view !== 'stores' && view !== 'projects' && !modals.exp && !modals.storeOrder) return;
+                if (!window.AndroidApp || typeof window.AndroidApp.resolveShortMapUrl !== 'function') return;
+                const resolveItem = (kind, item) => {
+                    if (!item?.id || !item.location) return;
+                    const key = `${kind}:${item.id}`;
+                    if (resolvedAdminLinksRef.current.has(key)) return;
+                    if (extractRealCoords(item.location, resolvedGeoCache[key])) return;
+                    const rawLink = String(item.location?.url || extractUrlFromText(item.location?.raw || (typeof item.location === 'string' ? item.location : '')) || '').trim();
+                    if (!rawLink) return;
+                    resolvedAdminLinksRef.current.add(key);
+                    resolveLocationData(rawLink).then(resolved => {
+                        if (resolved && !resolved.isSavedLink && isFinite(resolved.lat) && isFinite(resolved.lng)) {
+                            setResolvedGeoCache(prev => ({ ...prev, [key]: resolved }));
+                            if (db && kind === 'proj') {
+                                db.collection('projects').doc(item.id).update({ location: resolved }).catch(() => {});
+                            } else if (db && kind === 'store') {
+                                db.collection('stores').doc(item.id).set({ location: resolved }, { merge: true }).catch(() => {});
+                            }
+                        }
+                    }).catch(() => {});
+                };
+                (data.projects || []).forEach(p => resolveItem('proj', p));
+                (data.stores || []).forEach(st => resolveItem('store', st));
+            }, [view, modals.exp, modals.storeOrder, data.projects, data.stores]);
 
             const activeRefProject = useMemo(() => {
                 if (storeRefProjId === '__LIVE_GPS__') return null;
@@ -5338,9 +5697,32 @@
 
             const activeRefCoords = useMemo(() => {
                 if (storeRefProjId === '__LIVE_GPS__') return adminLiveGps;
-                const projCoords = extractCoords(activeRefProject?.location);
+                const projCoords = extractRealCoords(
+                    activeRefProject?.location,
+                    activeRefProject?.id ? resolvedGeoCache[`proj:${activeRefProject.id}`] : null
+                );
                 return projCoords || adminLiveGps || null;
-            }, [storeRefProjId, activeRefProject, adminLiveGps]);
+            }, [storeRefProjId, activeRefProject, adminLiveGps, resolvedGeoCache]);
+
+            // Match contractor's current live GPS against their work sites to display the closest site accurately
+            const nearestProjToLiveGps = useMemo(() => {
+                const live = extractRealCoords(adminLiveGps);
+                if (!live || !data.projects.length) return null;
+                let best = null;
+                data.projects.forEach(p => {
+                    const pc = extractRealCoords(p.location, resolvedGeoCache[`proj:${p.id}`]);
+                    if (!pc) return;
+                    const distMeters = calcDistance(live.lat, live.lng, pc.lat, pc.lng);
+                    if (!isFinite(distMeters)) return;
+                    if (!best || distMeters < best.distMeters) {
+                        const distText = distMeters < 1000
+                            ? (lang === 'ar' ? `${distMeters} متر` : `${distMeters}m`)
+                            : (lang === 'ar' ? `${(distMeters / 1000).toFixed(1)} كم` : `${(distMeters / 1000).toFixed(1)} km`);
+                        best = { project: p, distMeters, distText };
+                    }
+                });
+                return best;
+            }, [adminLiveGps, data.projects, resolvedGeoCache, lang]);
 
             // Strictly live Firestore stores only — deleted stores never reappear
             const effectiveStoresList = useMemo(() => {
@@ -5485,14 +5867,16 @@
                         ((criteriaScores.prices + criteriaScores.quality + criteriaScores.delivery + criteriaScores.service) / 4) ||
                         0
                     );
+                    const effectiveStoreLoc = resolvedGeoCache[`store:${st.id}`] || st.location;
                     return {
                         ...st,
+                        resolvedLocation: effectiveStoreLoc,
                         productCount,
                         isFavorite,
                         myRating,
                         criteriaScores,
                         overallRating: Number(overallRating.toFixed(1)),
-                        distInfo: formatDistanceInfo(st.location, activeRefCoords, lang)
+                        distInfo: formatDistanceInfo(effectiveStoreLoc, activeRefCoords, lang)
                     };
                 });
                 return enriched.sort((a, b) => {
@@ -5521,9 +5905,9 @@
                     if (b.productCount !== a.productCount) return b.productCount - a.productCount;
                     return String(a.name || '').localeCompare(String(b.name || ''), 'ar');
                 });
-            }, [effectiveStoresList, effectiveProductsList, activeRefCoords, lang, storeSortMode, favoriteStoreIds, contractorStoreRatings]);
+            }, [effectiveStoresList, effectiveProductsList, activeRefCoords, resolvedGeoCache, lang, storeSortMode, favoriteStoreIds, contractorStoreRatings]);
 
-            // Keep prodStoreFilter locked to a single valid showroom (never 'all')
+            // Keep prodStoreFilter locked to a single valid showroom, and auto-focus #1 nearest showroom when location/GPS changes
             useEffect(() => {
                 const validIds = new Set(effectiveStoresList.map(s => s.id));
                 setEcomCart(prev => {
@@ -5541,10 +5925,21 @@
                     }
                     return;
                 }
+                const refCoordSig = activeRefCoords && isFinite(activeRefCoords.lat) && isFinite(activeRefCoords.lng)
+                    ? `${activeRefCoords.lat.toFixed(4)},${activeRefCoords.lng.toFixed(4)}`
+                    : 'none';
+                const autoKey = `${storeRefProjId}|${refCoordSig}|${sortedStoresWithDist[0].id}`;
+                if (storeSortMode === 'nearest' && isFinite(sortedStoresWithDist[0].distInfo?.distMeters) && lastAutoNearestKeyRef.current !== autoKey) {
+                    lastAutoNearestKeyRef.current = autoKey;
+                    if (prodStoreFilter !== sortedStoresWithDist[0].id) {
+                        setProdStoreFilter(sortedStoresWithDist[0].id);
+                        return;
+                    }
+                }
                 if (!prodStoreFilter || prodStoreFilter === 'all' || !validIds.has(prodStoreFilter)) {
                     setProdStoreFilter(sortedStoresWithDist[0].id);
                 }
-            }, [effectiveStoresList, sortedStoresWithDist, prodStoreFilter, ecomCart]);
+            }, [effectiveStoresList, sortedStoresWithDist, prodStoreFilter, ecomCart, storeSortMode, storeRefProjId, activeRefCoords]);
 
             const selectedShowroom = useMemo(() => {
                 if (sortedStoresWithDist.length === 0) return null;
@@ -6864,6 +7259,7 @@
                         settled: false
                     });
                     await db.collection('notifications').doc(r.id).update({ status: 'approved', adminInboxKey: '' });
+                    try { AlOstaInstantPush.dispatchWorkerDecisionAlert(r, 'approved'); } catch (e) {}
                     addToast(
                         lang === 'ar'
                             ? `تم اعتماد فاتورة المواد وإضافة (${fmtMoney(parsedCost, lang)}) إلى حساب العامل "${r.workerName}" ومصاريف المشروع ✓`
@@ -7100,6 +7496,7 @@
                             settled: false
                         });
                         await batch.commit();
+                        try { AlOstaInstantPush.dispatchWorkerDecisionAlert(r, 'approved'); } catch (e) {}
                         addToast(lang === 'ar'
                             ? `تم قبول الحضور واحتساب اليومية على مشروع «${finalProjObj?.title || r.projectTitle || 'الموقع'}» حسب الموقع ✓`
                             : `Approved & billed to "${finalProjObj?.title || 'site'}" by GPS ✓`);
@@ -8001,24 +8398,31 @@
                                                     const val = e.target.value;
                                                     if (val === '__LIVE_GPS__') {
                                                         setStoreRefProjId('__LIVE_GPS__');
+                                                        setStoreSortMode('nearest');
                                                         setGpsLoading(true);
-                                                        requestGeolocation().then(pos => {
-                                                            setAdminLiveGps({ lat: pos.coords.latitude, lng: pos.coords.longitude });
-                                                            addToast(lang === 'ar' ? 'تم ترتيب المعارض حسب قربها من موقعك الحالي (GPS) ✓' : 'Sorted by your current GPS location ✓');
+                                                        requestGeolocation({ enableHighAccuracy: true, maximumAge: 0, forceFresh: true, timeout: 10000 }).then(pos => {
+                                                            setAdminLiveGps({
+                                                                lat: pos.coords.latitude,
+                                                                lng: pos.coords.longitude,
+                                                                acc: Math.round(pos.coords.accuracy || 0),
+                                                                updatedAt: Date.now()
+                                                            });
+                                                            addToast(lang === 'ar' ? 'تم تحديث موقعك الحالي وترتيب المعارض الأقرب إليه بدقة ✓' : 'Sorted by your current GPS location ✓');
                                                         }).catch(() => {
                                                             addToast(lang === 'ar' ? 'تعذر جلب الـ GPS، تأكد من تفعيل الموقع في هاتفك' : 'Could not fetch GPS');
                                                         }).finally(() => setGpsLoading(false));
                                                     } else {
                                                         setStoreRefProjId(val);
                                                         setOrderTargetProjId(val);
+                                                        setStoreSortMode('nearest');
                                                         const chosenProj = data.projects.find(p => p.id === val);
                                                         if (chosenProj) {
-                                                            const hasLoc = Boolean(extractCoords(chosenProj.location));
+                                                            const hasLoc = Boolean(extractRealCoords(chosenProj.location, resolvedGeoCache[`proj:${chosenProj.id}`]));
                                                             addToast(
                                                                 lang === 'ar'
                                                                     ? (hasLoc
                                                                         ? `تم تحديد موقع العمل "${chosenProj.title}" وترتيب المعارض الأقرب إليه ✓`
-                                                                        : `تم اختيار "${chosenProj.title}" (لا يوجد موقع خريطة محفوظ للمشروع، يتم الحساب من موقعك الحالي)`)
+                                                                        : `تم اختيار "${chosenProj.title}" (لا توجد إحداثيات خريطة محفوظة للمشروع، يتم الحساب من موقعك الحالي)`)
                                                                     : `Selected "${chosenProj.title}" ✓`
                                                             );
                                                         }
@@ -8029,10 +8433,15 @@
                                                 {data.projects.length > 0 && (
                                                     <optgroup label={lang === 'ar' ? '🏗️ مواقع العمل والمشاريع (لمعرفة المعارض القريبة للموقع حتى لو كنت بعيداً)' : '🏗️ Work Sites / Projects'}>
                                                         {data.projects.map(p => {
-                                                            const hasCoords = Boolean(extractCoords(p.location));
+                                                            const pCoords = extractRealCoords(p.location, resolvedGeoCache[`proj:${p.id}`]);
+                                                            const hasCoords = Boolean(pCoords);
+                                                            const liveDist = (hasCoords && adminLiveGps) ? calcDistance(adminLiveGps.lat, adminLiveGps.lng, pCoords.lat, pCoords.lng) : null;
+                                                            const liveDistLabel = (liveDist !== null && isFinite(liveDist))
+                                                                ? (liveDist < 1000 ? ` • يبعد عنك ${liveDist}م` : ` • يبعد عنك ${(liveDist / 1000).toFixed(1)}كم`)
+                                                                : '';
                                                             return (
                                                                 <option key={p.id} value={p.id}>
-                                                                    🏗️ {p.title} {hasCoords ? (lang === 'ar' ? '— (📍 المعارض الأقرب لموقع العمل)' : '— (📍 Site GPS)') : (lang === 'ar' ? '— (بدون موقع خريطة محفوظ)' : '— (No saved GPS)')}
+                                                                    🏗️ {p.title} {hasCoords ? (lang === 'ar' ? `— (📍 الأقرب للموقع${liveDistLabel})` : '— (📍 Site GPS)') : (lang === 'ar' ? '— (بدون إحداثيات محفوظة)' : '— (No saved GPS)')}
                                                                 </option>
                                                             );
                                                         })}
@@ -8052,10 +8461,17 @@
                                             onClick={() => {
                                                 haptic();
                                                 setStoreRefProjId('__LIVE_GPS__');
+                                                setStoreSortMode('nearest');
                                                 setGpsLoading(true);
-                                                requestGeolocation().then(pos => {
-                                                    setAdminLiveGps({ lat: pos.coords.latitude, lng: pos.coords.longitude });
-                                                    addToast(lang === 'ar' ? 'تم تحديث موقعك الحالي وترتيب المعارض الأقرب إليك ✓' : 'Sorted by your live GPS ✓');
+                                                requestGeolocation({ enableHighAccuracy: true, maximumAge: 0, forceFresh: true, timeout: 10000 }).then(pos => {
+                                                    const fresh = {
+                                                        lat: pos.coords.latitude,
+                                                        lng: pos.coords.longitude,
+                                                        acc: Math.round(pos.coords.accuracy || 0),
+                                                        updatedAt: Date.now()
+                                                    };
+                                                    setAdminLiveGps(fresh);
+                                                    addToast(lang === 'ar' ? `تم تحديث موقعك الحالي (±${fresh.acc || 15}م) وترتيب المعارض الأقرب إليك ✓` : 'Sorted by your live GPS ✓');
                                                 }).catch(() => {
                                                     addToast(lang === 'ar' ? 'يرجى تفعيل خدمة الموقع (GPS) في الجهاز' : 'Please enable GPS');
                                                 }).finally(() => setGpsLoading(false));
@@ -8078,7 +8494,7 @@
                                                 🏗️ {lang === 'ar' ? 'تسجيل فاتورة الطلبية على حساب موقع العمل:' : 'Assign Order Invoice to Work Site:'}
                                             </span>
                                             <select
-                                                value={orderTargetProjId || data.projects[0]?.id || ''}
+                                                value={orderTargetProjId || nearestProjToLiveGps?.project?.id || data.projects[0]?.id || ''}
                                                 onChange={(e) => { haptic(); setOrderTargetProjId(e.target.value); }}
                                                 className="p-2 rounded-xl bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 text-slate-800 dark:text-slate-100 text-xs font-black outline-none"
                                             >
@@ -8092,15 +8508,23 @@
                                     )}
 
                                     {/* Clear Informative Status Line explaining how distances are currently measured */}
-                                    <div className="text-[10px] font-bold text-slate-500 dark:text-slate-400 flex items-center justify-between gap-2 pt-0.5">
+                                    <div className="text-[10px] font-bold text-slate-500 dark:text-slate-400 flex flex-col gap-1 pt-0.5">
                                         {storeRefProjId === '__LIVE_GPS__' ? (
-                                            <span className="text-emerald-600 dark:text-emerald-400">
-                                                📡 {lang === 'ar'
-                                                    ? 'يتم الآن عرض وترتيب المعارض حسب قربها من موقعك الحالي (GPS).'
-                                                    : 'Showing stores sorted by distance to your current GPS location.'}
-                                            </span>
+                                            adminLiveGps ? (
+                                                <span className="text-emerald-600 dark:text-emerald-400">
+                                                    📡 {lang === 'ar'
+                                                        ? `يتم ترتيب المعارض حسب موقعك الحالي (GPS${adminLiveGps.acc ? ` بدقة ±${adminLiveGps.acc}م` : ''})${nearestProjToLiveGps ? ` • أقرب موقع عمل لك: "${nearestProjToLiveGps.project.title}" (${nearestProjToLiveGps.distText})` : ''}.`
+                                                        : `Sorted by your live GPS${nearestProjToLiveGps ? ` • Nearest site: "${nearestProjToLiveGps.project.title}" (${nearestProjToLiveGps.distText})` : ''}.`}
+                                                </span>
+                                            ) : (
+                                                <span className="text-amber-600 dark:text-amber-400">
+                                                    ⏳ {lang === 'ar'
+                                                        ? 'جاري التقاط موقعك الحالي (GPS)... تأكد من تفعيل خدمة الموقع في الهاتف.'
+                                                        : 'Acquiring your live GPS location...'}
+                                                </span>
+                                            )
                                         ) : activeRefProject ? (
-                                            extractCoords(activeRefProject.location) ? (
+                                            extractRealCoords(activeRefProject.location, resolvedGeoCache[`proj:${activeRefProject.id}`]) ? (
                                                 <span className="text-indigo-600 dark:text-indigo-400">
                                                     ✅ {lang === 'ar'
                                                         ? `يتم حساب المسافة وترتيب المعارض الأقرب إلى موقع العمل "${activeRefProject.title}" (حتى لو كنت بعيداً عن الموقع الآن).`
@@ -8282,7 +8706,13 @@
                                                                                     <span className={`text-[9px] font-black px-2 py-0.5 rounded-full ${
                                                                                         isSelected ? 'bg-emerald-400 text-slate-950' : 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
                                                                                     }`}>
-                                                                                        🏆 الأقرب
+                                                                                        🏆 الأقرب • {st.distInfo.distText}
+                                                                                    </span>
+                                                                                ) : isFinite(st.distInfo.distMeters) ? (
+                                                                                    <span className={`text-[9px] font-black px-2 py-0.5 rounded-full ${
+                                                                                        isSelected ? 'bg-white/20 text-white' : 'bg-indigo-100 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300'
+                                                                                    }`}>
+                                                                                        📍 {st.distInfo.distText}
                                                                                     </span>
                                                                                 ) : null}
 
@@ -10163,7 +10593,10 @@
                                             <span>{lang === 'ar' ? 'اعتماد وإضافة لحسابه' : 'Approve & Credit'}</span>
                                         </button>
                                         <button
-                                            onClick={() => db.collection('notifications').doc(r.id).update({ status: 'rejected', adminInboxKey: '' })}
+                                            onClick={() => {
+                                                db.collection('notifications').doc(r.id).update({ status: 'rejected', adminInboxKey: '' });
+                                                try { AlOstaInstantPush.dispatchWorkerDecisionAlert(r, 'rejected'); } catch (e) {}
+                                            }}
                                             className="p-2.5 bg-rose-500 text-white rounded-xl shadow-sm active:scale-95"
                                         >
                                             <Icon name="x" size={15} />
@@ -10224,7 +10657,15 @@
                                             </a>
                                         )}
                                         <button onClick={() => approveRequest(r)} className="p-2.5 bg-emerald-500 text-white rounded-xl shadow-sm active:scale-95"><Icon name="check" /></button>
-                                        <button onClick={() => db.collection('notifications').doc(r.id).update({ status: 'rejected', adminInboxKey: '' })} className="p-2.5 bg-rose-500 text-white rounded-xl shadow-sm active:scale-95"><Icon name="x" /></button>
+                                        <button
+                                            onClick={() => {
+                                                db.collection('notifications').doc(r.id).update({ status: 'rejected', adminInboxKey: '' });
+                                                try { AlOstaInstantPush.dispatchWorkerDecisionAlert(r, 'rejected'); } catch (e) {}
+                                            }}
+                                            className="p-2.5 bg-rose-500 text-white rounded-xl shadow-sm active:scale-95"
+                                        >
+                                            <Icon name="x" />
+                                        </button>
                                     </div>
                                 </div>
                             ))}
@@ -11122,7 +11563,7 @@
                                         className="w-full p-2.5 rounded-xl bg-white dark:bg-slate-800 border border-indigo-300 dark:border-indigo-700 text-slate-800 dark:text-slate-100 text-xs font-black outline-none focus:border-indigo-600"
                                     >
                                         {data.projects.map(p => {
-                                            const hasCoords = Boolean(extractCoords(p.location));
+                                            const hasCoords = Boolean(extractRealCoords(p.location, resolvedGeoCache[`proj:${p.id}`]));
                                             return (
                                                 <option key={p.id} value={p.id}>
                                                     🏗️ {p.title} {hasCoords ? (lang === 'ar' ? '— (📍 موقع مثبت على الخريطة)' : '— (📍 Saved GPS)') : ''}
@@ -11157,8 +11598,13 @@
                                                     haptic();
                                                     setStoreRefProjId('__LIVE_GPS__');
                                                     setGpsLoading(true);
-                                                    requestGeolocation().then(pos => {
-                                                        setAdminLiveGps({ lat: pos.coords.latitude, lng: pos.coords.longitude });
+                                                    requestGeolocation({ enableHighAccuracy: true, maximumAge: 0, forceFresh: true, timeout: 10000 }).then(pos => {
+                                                        setAdminLiveGps({
+                                                            lat: pos.coords.latitude,
+                                                            lng: pos.coords.longitude,
+                                                            acc: Math.round(pos.coords.accuracy || 0),
+                                                            updatedAt: Date.now()
+                                                        });
                                                     }).catch(() => {}).finally(() => setGpsLoading(false));
                                                 }}
                                                 className={`px-2.5 py-1 rounded-lg text-[10px] font-black border transition-all ${
@@ -11177,7 +11623,7 @@
                             {/* Selected Store Info Banner */}
                             {activeOrderStore && (() => {
                                 const stObj = STORE_TYPES.find(t => t.id === (activeOrderStore.storeType || activeOrderStore.type)) || STORE_TYPES[0];
-                                const dInfo = formatDistanceInfo(activeOrderStore.location, activeRefCoords, lang);
+                                const dInfo = formatDistanceInfo(resolvedGeoCache[`store:${activeOrderStore.id}`] || activeOrderStore.location, activeRefCoords, lang);
                                 return (
                                     <div className="bg-slate-50 dark:bg-slate-900 p-2.5 rounded-2xl border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2">
                                         <div className="flex items-center gap-2 min-w-0">
@@ -16413,6 +16859,7 @@
                     if (!config || typeof config !== 'object') return;
                     {
                         setLatestConfigRef(config);
+                        try { AlOstaInstantPush.syncCloudConfig(config); } catch (e) {}
                         if (config.portalBaseUrl && String(config.portalBaseUrl).startsWith("https://") && !String(config.portalBaseUrl).includes("ais-pre-") && !String(config.portalBaseUrl).includes("trycloudflare.com")) {
                             window.__DYNAMIC_PORTAL_BASE_URL = String(config.portalBaseUrl).trim();
                             try { localStorage.setItem("alosta_portal_base_url", window.__DYNAMIC_PORTAL_BASE_URL); } catch (e) {}
@@ -16958,10 +17405,18 @@
                         );
                     }
                 } catch (e) {}
-                if (!s || !db || !window.AlOstaSecurityGuard) return;
-                if (accId) {
+                let unsubRelay = () => {};
+                try {
+                    if (accId && (role === 'contractor' || role === 'worker')) {
+                        unsubRelay = AlOstaInstantPush.subscribeLiveRelay(role, accId);
+                    }
+                } catch (e) {}
+                if (s && db && window.AlOstaSecurityGuard && accId) {
                     window.AlOstaSecurityGuard.bindSessionToAuthUid(db, s.type, accId).catch(() => {});
                 }
+                return () => {
+                    try { unsubRelay && unsubRelay(); } catch (e) {}
+                };
             }, [s?.type, s?.data]);
 
             const lgn = (type, data) => {
