@@ -34,34 +34,91 @@ service cloud.firestore {
               request.resource.data[field] <= maxVal);
     }
 
-    // Global app settings: readable by all apps, writable by authenticated Dashboard / Admin sessions
-    match /settings/{docId} {
-      allow read: if true;
-      allow create, update, delete: if isAuthenticated() && isValidPayloadSize();
+    function isPlatformAdmin() {
+      return isAuthenticated() &&
+             exists(/databases/$(database)/documents/platform_admins/$(request.auth.uid)) &&
+             get(/databases/$(database)/documents/platform_admins/$(request.auth.uid)).data.active == true;
     }
 
-    // Global platform announcements: readable by all apps, writable by authenticated Dashboard / Admin sessions
+    function doesNotModifyProtectedPlanFields() {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+        'isPro', 'isVerifiedPro', 'isVipStore', 'subscriptionExpiresAt',
+        'subscriptionPlanType', 'subscriptionPlanLabel'
+      ]);
+    }
+
+    // Platform Admin UID registry (written on Dashboard unlock)
+    match /platform_admins/{adminUid} {
+      allow read: if isAuthenticated() && request.auth.uid == adminUid;
+      allow create, update: if isAuthenticated() && request.auth.uid == adminUid && isValidPayloadSize();
+      allow delete: if false;
+    }
+
+    // Public app configuration ONLY (never permits secret REST keys; writable strictly by Platform Admin)
+    match /settings/app_config {
+      allow read: if true;
+      allow create, update: if isPlatformAdmin() &&
+                               isValidPayloadSize() &&
+                               !('oneSignalRestKey' in request.resource.data);
+      allow delete: if false;
+    }
+
+    // Dashboard admin authentication hash (never readable by unauthenticated public; cannot be deleted)
+    match /settings/dashboard_auth {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() &&
+                       !exists(/databases/$(database)/documents/settings/dashboard_auth) &&
+                       isValidPayloadSize();
+      allow update: if isPlatformAdmin() && isValidPayloadSize();
+      allow delete: if false;
+    }
+
+    // Private push API secrets (strictly Platform Admin only — zero public or end-user read access)
+    match /settings/push_secrets {
+      allow read, create, update: if isPlatformAdmin() && isValidPayloadSize();
+      allow delete: if false;
+    }
+
+    // Block all other arbitrary settings docs by default
+    match /settings/{docId} {
+      allow read, write: if false;
+    }
+
+    // Global platform announcements: readable by all apps, writable strictly by Platform Admin
     match /announcements/{annId} {
       allow read: if true;
-      allow create, update, delete: if isAuthenticated() && isValidPayloadSize();
+      allow create, update, delete: if isPlatformAdmin() && isValidPayloadSize();
     }
 
-    // Contractor (admin) profiles: supports both app registration/updates and Dashboard management (Pro/expiry/verification/reset)
+    // Contractor (admin) profiles: blocks self-granting Pro plans from non-admin clients
     match /admins/{adminId} {
       allow read: if isAuthenticated();
-      allow create, update: if isAuthenticated() && isValidPayloadSize();
-      allow delete: if isAuthenticated();
+      allow create: if isAuthenticated() &&
+                       isValidPayloadSize() &&
+                       (isPlatformAdmin() || (request.resource.data.isPro != true && request.resource.data.isVerifiedPro != true));
+      allow update: if isAuthenticated() &&
+                       isValidPayloadSize() &&
+                       (isPlatformAdmin() || doesNotModifyProtectedPlanFields());
+      allow delete: if isPlatformAdmin();
     }
 
-    // Worker profiles: lightweight profile & market card (high-frequency telemetry moved to worker_telemetry)
+    // Worker profiles: lightweight profile & market card (blocks non-admin self-verification)
     match /workers/{workerId} {
       allow read: if isAuthenticated();
-      allow create, update: if isAuthenticated() &&
-                               isValidPayloadSize() &&
-                               hasValidNonNegNumber('wage') &&
-                               hasValidNonNegNumber('contractorWage') &&
-                               hasValidNonNegNumber('marketWage') &&
-                               hasValidBoundedNumber('ratingScore', 0, 6);
+      allow create: if isAuthenticated() &&
+                       isValidPayloadSize() &&
+                       hasValidNonNegNumber('wage') &&
+                       hasValidNonNegNumber('contractorWage') &&
+                       hasValidNonNegNumber('marketWage') &&
+                       hasValidBoundedNumber('ratingScore', 0, 6) &&
+                       (isPlatformAdmin() || request.resource.data.isVerifiedPro != true);
+      allow update: if isAuthenticated() &&
+                       isValidPayloadSize() &&
+                       hasValidNonNegNumber('wage') &&
+                       hasValidNonNegNumber('contractorWage') &&
+                       hasValidNonNegNumber('marketWage') &&
+                       hasValidBoundedNumber('ratingScore', 0, 6) &&
+                       (isPlatformAdmin() || doesNotModifyProtectedPlanFields());
       allow delete: if isAuthenticated();
     }
 
@@ -152,8 +209,11 @@ service cloud.firestore {
 
     match /stores/{storeId} {
       allow read: if true;
-      allow create, update: if isAuthenticated() && isValidPayloadSize();
-      allow delete: if isAuthenticated();
+      allow create: if isPlatformAdmin() && isValidPayloadSize();
+      allow update: if isAuthenticated() &&
+                       isValidPayloadSize() &&
+                       (isPlatformAdmin() || doesNotModifyProtectedPlanFields());
+      allow delete: if isPlatformAdmin();
     }
 
     match /store_products/{prodId} {

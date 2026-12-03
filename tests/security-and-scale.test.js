@@ -213,15 +213,15 @@ test('4. AlOstaCrypto v3 produces unique random-salted hashes, verifies correctl
     assert.equal(C.sanitizeImageUrl('javascript:alert(1)'), '');
 });
 
-test('5. Slim index.html, static pre-compiled Tailwind CSS, Service Worker v1.0.40 Network-First, and synced root PWA files', () => {
+test('5. Slim index.html, static pre-compiled Tailwind CSS, Service Worker v1.0.42 Network-First, and synced root PWA files', () => {
     const assetHtml = fs.readFileSync(path.join(ROOT, 'app/src/main/assets/index.html'), 'utf8');
     const rootHtml = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
     assert.equal(assetHtml, rootHtml, 'Root index.html must match assets index.html');
     assert.ok(assetHtml.length < 40_000, `index.html should be slim (<40KB), got ${assetHtml.length} bytes`);
     assert.ok(!assetHtml.includes('id="app-jsx-bundle"'), 'Inert 1.1MB JSX bundle must be removed from index.html');
-    assert.ok(/const\s+APP_VERSION\s*=\s*"1\.0\.40";/.test(assetHtml), 'Gradle APP_VERSION 1.0.40 marker must exist');
-    assert.ok(assetHtml.includes('./vendor/app-tailwind.css?v=v1_0_40'), 'index.html must load pre-compiled app-tailwind.css');
-    assert.ok(assetHtml.includes('./vendor/app-compiled.js?v=v1_0_40'), 'index.html must load v1_0_40 app-compiled.js');
+    assert.ok(/const\s+APP_VERSION\s*=\s*"1\.0\.42";/.test(assetHtml), 'Gradle APP_VERSION 1.0.42 marker must exist');
+    assert.ok(assetHtml.includes('./vendor/app-tailwind.css?v=v1_0_42'), 'index.html must load pre-compiled app-tailwind.css');
+    assert.ok(assetHtml.includes('./vendor/app-compiled.js?v=v1_0_42'), 'index.html must load v1_0_42 app-compiled.js');
     assert.ok(!assetHtml.includes('tailwindcss.js'), 'Runtime tailwindcss.js script must be removed');
     assert.ok(assetHtml.includes('keepInputAboveKeyboard'), 'Precision keyboard guardian must exist in index.html');
     assert.ok(assetHtml.includes('__setNativeKbHeight'), 'Zero-flicker native IME bridge must exist in index.html');
@@ -235,8 +235,8 @@ test('5. Slim index.html, static pre-compiled Tailwind CSS, Service Worker v1.0.
     const sw = fs.readFileSync(path.join(ROOT, 'app/src/main/assets/sw.js'), 'utf8');
     const rootSw = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
     assert.equal(sw, rootSw, 'Root sw.js must match assets sw.js');
-    assert.ok(sw.includes('alosta-pwa-v1.0.40'));
-    assert.ok(sw.includes('./vendor/app-tailwind.css?v=v1_0_40'));
+    assert.ok(sw.includes('alosta-pwa-v1.0.42'));
+    assert.ok(sw.includes('./vendor/app-tailwind.css?v=v1_0_42'));
     assert.ok(sw.includes("url.includes('app-compiled.js')"), 'sw.js must use Network-First for app-compiled.js');
     assert.ok(sw.includes("url.includes('dashboard-compiled.js')"), 'sw.js must use Network-First for dashboard-compiled.js');
 
@@ -245,8 +245,8 @@ test('5. Slim index.html, static pre-compiled Tailwind CSS, Service Worker v1.0.
     assert.equal(assetDashHtml, rootDashHtml, 'Root dashboard.html must match assets dashboard.html');
     const appCompiled = fs.readFileSync(path.join(ROOT, 'app/src/main/assets/vendor/app-compiled.js'), 'utf8');
     const dashCompiled = fs.readFileSync(path.join(ROOT, 'app/src/main/assets/vendor/dashboard-compiled.js'), 'utf8');
-    assert.ok(/APP_VERSION\s*=\s*"1\.0\.40"/.test(appCompiled), 'Compiled app-compiled.js MUST be updated to APP_VERSION 1.0.40');
-    assert.ok(/APP_VERSION\s*=\s*"1\.0\.40"/.test(dashCompiled), 'Compiled dashboard-compiled.js MUST be updated to APP_VERSION 1.0.40');
+    assert.ok(/APP_VERSION\s*=\s*"1\.0\.42"/.test(appCompiled), 'Compiled app-compiled.js MUST be updated to APP_VERSION 1.0.42');
+    assert.ok(/APP_VERSION\s*=\s*"1\.0\.42"/.test(dashCompiled), 'Compiled dashboard-compiled.js MUST be updated to APP_VERSION 1.0.42');
     assert.ok(/[a-zA-Z_$][\w$]*\?React\.createElement\(MainStatsCard,/.test(appCompiled), 'MainStatsCard must ONLY render inside selectedProject view');
     assert.ok(appCompiled.includes('fab-above-dock max-w-xl mx-auto no-print'), 'Sticky floating cart bar must be wired in Store');
     assert.ok(!appCompiled.includes('تسريع الإشعارات والدفع اللحظي المجاني'), 'Instant Push settings card must be removed from Main App');
@@ -259,7 +259,7 @@ test('5. Slim index.html, static pre-compiled Tailwind CSS, Service Worker v1.0.
 test('6. Portal server, Kotlin modularization, telemetry isolation, pagination, and worker rating UI are wired', () => {
     // Portal server checks
     const serverSrc = fs.readFileSync(path.join(ROOT, 'portal-server.js'), 'utf8');
-    assert.ok(serverSrc.includes("const PORTAL_VERSION = '1.0.40'"), 'portal-server.js must be v1.0.40');
+    assert.ok(serverSrc.includes("const PORTAL_VERSION = '1.0.42'"), 'portal-server.js must be v1.0.42');
     assert.ok(serverSrc.includes('waadpc90-ctrl.github.io/alosta-app'), 'portal-server.js must point to active alosta-app GitHub Pages repo');
     assert.ok(serverSrc.includes('FIREBASE_ADMIN_TOKEN'), 'portal-server.js must gate Firestore PATCH with admin token');
     assert.ok(!serverSrc.includes("'Access-Control-Allow-Origin': '*'"), 'Wildcard CORS must be removed from portal-server.js');
@@ -284,7 +284,7 @@ test('6. Portal server, Kotlin modularization, telemetry isolation, pagination, 
 
     // App source architecture & UX checks
     const appSrc = fs.readFileSync(path.join(ROOT, 'src/app-source.jsx'), 'utf8');
-    assert.ok(appSrc.includes('const APP_VERSION = "1.0.40";'));
+    assert.ok(appSrc.includes('const APP_VERSION = "1.0.42";'));
     assert.ok(appSrc.includes('window.__alOstaHandleBack = () => AlOstaBackStack.handleBack();'), 'Global AlOstaBackStack bridge must be exposed on window');
     assert.ok(appSrc.includes('const ProminentBackButton ='), 'High-contrast ProminentBackButton component must exist');
     assert.ok(appSrc.includes('const openShowroomDetail ='), '2-Level Store UX openShowroomDetail must exist');
@@ -341,5 +341,160 @@ test('7. High-Capacity Telemetry (Single-Doc Crew Board + Live Radar Lease + Eco
     assert.ok(appSrc.includes('resolvedGeoCache'), 'AdminApp must auto-resolve unresolved short Google Maps links for stores and projects');
     assert.ok(appSrc.includes('nearestProjToLiveGps'), 'AdminApp must compute nearest work site from live GPS accurately');
 });
+
+test('8. Phase 1 Security Hardening: Unified Cross-App Crypto, Dashboard Lock Gate, Secret Isolation, Rules, APK Cert Check & Full Ledger', () => {
+    const appSrc = fs.readFileSync(path.join(ROOT, 'src/app-source.jsx'), 'utf8');
+    const dashSrc = fs.readFileSync(path.join(ROOT, 'src/dashboard-source.jsx'), 'utf8');
+    const rules = fs.readFileSync(path.join(ROOT, 'firestore.rules'), 'utf8');
+    const updaterKt = fs.readFileSync(path.join(ROOT, 'app/src/main/java/com/example/AlOstaApkUpdater.kt'), 'utf8');
+    const bgNotifierKt = fs.readFileSync(path.join(ROOT, 'app/src/main/java/com/example/AlOstaBackgroundNotifier.kt'), 'utf8');
+    const manifestXml = fs.readFileSync(path.join(ROOT, 'app/src/main/AndroidManifest.xml'), 'utf8');
+
+    const extractCrypto = (src) => {
+        const start = src.indexOf('const AlOstaCrypto = (() => {');
+        assert.ok(start >= 0, 'AlOstaCrypto declaration not found');
+        const endMarker = 'buildSafeStoreContactPayload\n            };\n        })();';
+        const end = src.indexOf(endMarker, start);
+        assert.ok(end > start, 'AlOstaCrypto closing marker not found');
+        const snippet = src.slice(start, end + endMarker.length) + '\nwindow.__crypto = AlOstaCrypto;';
+        const sandbox = {
+            window: {},
+            console,
+            Date,
+            Math,
+            Uint8Array,
+            Uint32Array,
+            DataView,
+            TextEncoder,
+            TextDecoder,
+            crypto: globalThis.crypto,
+            localStorage: { getItem: () => null, setItem: () => {} }
+        };
+        sandbox.globalThis = sandbox;
+        vm.runInNewContext(snippet, sandbox);
+        return sandbox.window.__crypto;
+    };
+
+    const AppCrypto = extractCrypto(appSrc);
+    const DashCrypto = extractCrypto(dashSrc);
+
+    // 1. Dashboard-created/reset password MUST verify cleanly in Main App without mismatch
+    const dashCreds = DashCrypto.buildProtectedCredentials('Secret#2026', '07701234567', false);
+    assert.ok(dashCreds.passwordHash.startsWith('v3$pbkdf2-sha256$'), 'Dashboard must output canonical v3 hash');
+    const appVerifyDash = AppCrypto.verifyPassword('Secret#2026', dashCreds, '07701234567');
+    assert.equal(appVerifyDash.valid, true, 'Main App must verify Dashboard-hashed password');
+    assert.equal(appVerifyDash.needsUpgrade, false, 'Canonical Dashboard v3 hash should not require upgrade');
+    const appVerifyWrong = AppCrypto.verifyPassword('WrongPass', dashCreds, '07701234567');
+    assert.equal(appVerifyWrong.valid, false, 'Wrong password must fail verification');
+
+    // 2. Main App-created password MUST verify cleanly in Dashboard
+    const appCreds = AppCrypto.buildProtectedCredentials('Contractor!99', '07801112222', false);
+    const dashVerifyApp = DashCrypto.verifyPassword('Contractor!99', appCreds, '07801112222');
+    assert.equal(dashVerifyApp.valid, true, 'Dashboard must verify Main App-hashed password');
+
+    // 3. Legacy broken Dashboard v3 format (`v3$pbkdf2-sha256$<iterations>$<saltHex>$<dkHex>`) MUST verify & auto-upgrade
+    const nodeCrypto = require('node:crypto');
+    const legacySalt = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
+    const legacyPepper = 'ALOSTA_WAAD_2026_E2EE_PEPPER_V2_9F8A7B6C5D4E3F2A1B';
+    const legacyRounds = 2500;
+    const legacyDk = nodeCrypto.pbkdf2Sync(
+        Buffer.from(`OldDashReset77::${legacyPepper}`, 'utf8'),
+        Buffer.from(legacySalt, 'utf8'),
+        legacyRounds,
+        32,
+        'sha256'
+    ).toString('hex');
+    const legacyDoc = { passwordHash: `v3$pbkdf2-sha256$${legacyRounds}$${legacySalt}$${legacyDk}`, password: AppCrypto.ENCRYPTED_MASK };
+    const appVerifyLegacy = AppCrypto.verifyPassword('OldDashReset77', legacyDoc, '07700000000');
+    assert.equal(appVerifyLegacy.valid, true, 'Main App must backward-verify legacy Dashboard v3 hash');
+    assert.equal(appVerifyLegacy.needsUpgrade, true, 'Legacy Dashboard v3 hash must trigger auto-upgrade');
+
+    // 4. Dashboard Admin Lock Gate & Push Secret Isolation
+    assert.ok(dashSrc.includes("doc('dashboard_auth')"), 'Dashboard must persist admin lock hash in settings/dashboard_auth');
+    assert.ok(dashSrc.includes("collection('platform_admins')"), 'Dashboard must register verified admin UID in platform_admins');
+    assert.ok(dashSrc.includes("doc('push_secrets')"), 'Dashboard must isolate oneSignalRestKey in private settings/push_secrets');
+    assert.ok(!appSrc.includes('oneSignalRestKey'), 'Main App must not reference or store oneSignalRestKey');
+    assert.ok(appSrc.includes('alosta_ch_'), 'Main App ntfy topics must be SHA-256 hashed with alosta_ch_ prefix');
+    assert.ok(bgNotifierKt.includes('alosta_ch_'), 'Android background notifier ntfy topics must match SHA-256 alosta_ch_ prefix');
+    assert.ok(bgNotifierKt.includes('.remove(KEY_ONESIGNAL_REST_KEY)'), 'Android background notifier must scrub cached oneSignalRestKey');
+
+    // 5. Hardened Firestore Rules
+    assert.ok(rules.includes('function isPlatformAdmin()'), 'firestore.rules must define isPlatformAdmin()');
+    assert.ok(rules.includes('function doesNotModifyProtectedPlanFields()'), 'firestore.rules must prevent non-admin self-upgrade to Pro/VIP');
+    assert.ok(rules.includes('match /settings/push_secrets'), 'firestore.rules must lock down settings/push_secrets');
+    assert.ok(rules.includes('match /settings/dashboard_auth'), 'firestore.rules must protect settings/dashboard_auth');
+    assert.ok(rules.includes("!('oneSignalRestKey' in request.resource.data)"), 'firestore.rules must reject oneSignalRestKey in public app_config');
+
+    // 6. APK Signature Verification & Manifest Hardening
+    assert.ok(updaterKt.includes('verifySigningCertificatesMatch'), 'AlOstaApkUpdater.kt must verify APK signing certificates before install');
+    assert.ok(!manifestXml.includes('trycloudflare.com'), 'AndroidManifest.xml must not contain dev Cloudflare tunnel host');
+    assert.ok(!manifestXml.includes('ais-dev-'), 'AndroidManifest.xml must not contain dev ais-dev host');
+    assert.ok(!manifestXml.includes('android:scheme="http"'), 'AndroidManifest.xml must not accept cleartext http deep links');
+
+    // 7. Complete Financial Ledger Auto-Expansion (no silent 300-record truncation)
+    assert.ok(appSrc.includes('const [dbQueryLimit, setDbQueryLimit] = useState(1000);'), 'Initial financial ledger query limit must be raised to 1000');
+    assert.ok(appSrc.includes('ensureCompleteFinancialLedger'), 'Financial listeners must auto-expand archive if query cap is reached');
+});
+
+test('9. Phase 2 Reliability Hardening: Offline Sync Coalescing, Conflict Protection, WebView Recovery, Vault & Dashboard Backup', () => {
+    const win = loadWindowModule('src/modules/indexeddb-vault.js');
+    const vault = win.AlOstaIndexedVault;
+    assert.ok(vault, 'AlOstaIndexedVault must be exported');
+
+    // 1. Sentinel serialization turns non-cloneable DeleteField into plain JSON sentinel
+    class FakeDeleteField {}
+    const serialized = vault.serializePendingPatch({
+        amount: 25000,
+        oldField: new FakeDeleteField(),
+        nested: { note: 'cement', obsolete: { __smartOp: 'DELETE_FIELD' } }
+    });
+    assert.equal(serialized.amount, 25000);
+    assert.equal(serialized.oldField.__smartOp, 'DELETE_FIELD');
+    assert.equal(serialized.nested.obsolete.__smartOp, 'DELETE_FIELD');
+
+    // 2. Op coalescing merges repeated offline writes on the same doc without losing unrelated docs
+    let queue = [];
+    queue = vault.coalescePendingOps(queue, { type: 'set', colName: 'expenses', id: 'exp_1', merge: false, data: { cost: 10000, item: 'Paint' } });
+    queue = vault.coalescePendingOps(queue, { type: 'set', colName: 'expenses', id: 'exp_2', merge: false, data: { cost: 5000, item: 'Tape' } });
+    queue = vault.coalescePendingOps(queue, { type: 'update', colName: 'expenses', id: 'exp_1', merge: true, data: { cost: 15000, paid: true } });
+    assert.equal(queue.length, 2, 'Coalescing must keep 1 merged op per doc');
+    const mergedExp1 = queue.find((o) => o.id === 'exp_1');
+    assert.equal(mergedExp1.type, 'set');
+    assert.equal(mergedExp1.data.item, 'Paint');
+    assert.equal(mergedExp1.data.cost, 15000);
+    assert.equal(mergedExp1.data.paid, true);
+
+    // Delete supersedes prior pending edits on the same doc
+    queue = vault.coalescePendingOps(queue, { type: 'delete', colName: 'expenses', id: 'exp_2' });
+    assert.equal(queue.length, 2);
+    const delExp2 = queue.find((o) => o.id === 'exp_2');
+    assert.equal(delExp2.type, 'delete');
+
+    // 3. Error classification separates not_found, permanent, and transient errors cleanly
+    assert.equal(vault.classifySyncError({ code: 'not-found' }), 'not_found');
+    assert.equal(vault.classifySyncError({ code: 'permission-denied' }), 'permanent');
+    assert.equal(vault.classifySyncError({ code: 'invalid-argument' }), 'permanent');
+    assert.equal(vault.classifySyncError({ code: 'unavailable' }), 'transient');
+
+    // 4. App, Dashboard, and Android native reliability wiring checks
+    const appSrc = fs.readFileSync(path.join(ROOT, 'src/app-source.jsx'), 'utf8');
+    const dashSrc = fs.readFileSync(path.join(ROOT, 'src/dashboard-source.jsx'), 'utf8');
+    const mainKt = fs.readFileSync(path.join(ROOT, 'app/src/main/java/com/example/MainActivity.kt'), 'utf8');
+    const vaultKt = fs.readFileSync(path.join(ROOT, 'app/src/main/java/com/example/AlOstaSecurityVault.kt'), 'utf8');
+    const engineJs = fs.readFileSync(path.join(ROOT, 'vendor/alosta-engine.js'), 'utf8');
+
+    assert.ok(appSrc.includes('hasPendingOpFor(colName, d.id)'), 'Snapshot reconciliation must protect locally pending unsynced docs');
+    assert.ok(appSrc.includes('flushPendingOps: flushPendingCloudOps'), 'Smart DB must expose manual flushPendingOps trigger');
+    assert.ok(appSrc.includes('visibilitychange'), 'Pending cloud ops must auto-flush when app returns to foreground');
+    assert.ok(appSrc.includes('componentDidCatch'), 'Main App ErrorBoundary must log and recover cleanly');
+    assert.ok(dashSrc.includes('class DashboardErrorBoundary'), 'Dashboard must be wrapped in DashboardErrorBoundary');
+    assert.ok(dashSrc.includes('handleExportPlatformBackup'), 'Dashboard must provide sanitized JSON platform backup export');
+    assert.ok(mainKt.includes('onRenderProcessGone'), 'MainActivity WebView must recover from Android renderer termination');
+    assert.ok(mainKt.includes('webViewRecoveryNonce'), 'MainActivity must recreate WebView cleanly via Compose key nonce');
+    assert.ok(vaultKt.includes('decodedLower.contains("component=")'), 'AlOstaSecurityVault must block intent:// component hijacking');
+    assert.ok(engineJs.includes('coalescePendingOps'), 'Bundled vendor/alosta-engine.js must include Phase 2 sync queue upgrades');
+});
+
+
 
 

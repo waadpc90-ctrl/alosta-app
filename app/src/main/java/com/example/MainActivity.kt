@@ -31,6 +31,7 @@ import java.util.concurrent.Executors
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -78,6 +79,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -610,7 +612,7 @@ class AndroidAppBridge(
         return try {
             val prefs = context.getSharedPreferences("al_osta_local_db", Context.MODE_PRIVATE)
             val raw = prefs.getString("db_json", "{}") ?: "{}"
-            val decrypted = AlOstaSecurityVault.decryptAtRest(raw)
+            val decrypted = AlOstaSecurityVault.decryptAtRest(raw).ifBlank { "{}" }
             latestLocalDbJson = decrypted
             decrypted
         } catch (e: Exception) {
@@ -832,6 +834,7 @@ fun AlOstaAppScreen(
 ) {
     val context = LocalContext.current
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var webViewRecoveryNonce by remember { mutableStateOf(0) }
     var lastRootBackAtMs by remember { mutableStateOf(0L) }
     var isOnline by remember { mutableStateOf(checkIsOnline(context)) }
 
@@ -1026,6 +1029,7 @@ fun AlOstaAppScreen(
                     .fillMaxSize()
                     .weight(1f)
             ) {
+                key(webViewRecoveryNonce) {
                 AndroidView(
                     modifier = Modifier
                         .fillMaxSize()
@@ -1106,6 +1110,19 @@ fun AlOstaAppScreen(
                                         return true
                                     }
                                     return handleExternalUrl(ctx, url)
+                                }
+
+                                override fun onRenderProcessGone(
+                                    view: WebView?,
+                                    detail: RenderProcessGoneDetail?
+                                ): Boolean {
+                                    try {
+                                        (view?.parent as? android.view.ViewGroup)?.removeView(view)
+                                        view?.destroy()
+                                    } catch (_: Exception) {}
+                                    webViewRef = null
+                                    webViewRecoveryNonce += 1
+                                    return true
                                 }
                             }
 
@@ -1212,6 +1229,7 @@ fun AlOstaAppScreen(
                         }
                     }
                 )
+                }
             }
         }
     }

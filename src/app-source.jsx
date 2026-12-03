@@ -3,7 +3,7 @@
             if (l) l.style.display = 'none';
         })();
 
-        const APP_VERSION = "1.0.40";
+        const APP_VERSION = "1.0.42";
 
         const firebaseConfig = { apiKey: "AIzaSyDpeicW_gpXfqeuur7g08nQ9Nr0DTIkoaM", authDomain: "craftsmanapp-3e46b.firebaseapp.com", projectId: "craftsmanapp-3e46b", storageBucket: "craftsmanapp-3e46b.firebasestorage.app", messagingSenderId: "567712814306", appId: "1:567712814306:web:f27769f9ce59af1a22fabb" };
 
@@ -142,9 +142,19 @@
                 persistTimer = setTimeout(flushPersistStore, 800);
             };
 
+            const hasPendingOpFor = (colName, docId) => {
+                if (!pendingCloudOps || pendingCloudOps.length === 0) return false;
+                return pendingCloudOps.some((op) => op && op.colName === colName && op.id === docId);
+            };
+
             const queuePendingOp = (op) => {
-                pendingCloudOps.push({ ...op, queuedAt: Date.now() });
-                if (pendingCloudOps.length > 300) pendingCloudOps = pendingCloudOps.slice(-300);
+                if (!op || !op.colName || !op.id) return;
+                if (window.AlOstaIndexedVault && typeof window.AlOstaIndexedVault.coalescePendingOps === 'function') {
+                    pendingCloudOps = window.AlOstaIndexedVault.coalescePendingOps(pendingCloudOps, op, 500);
+                } else {
+                    pendingCloudOps.push({ ...op, queuedAt: Date.now(), attempts: 0 });
+                    if (pendingCloudOps.length > 500) pendingCloudOps = pendingCloudOps.slice(-500);
+                }
                 if (window.AlOstaIndexedVault) {
                     window.AlOstaIndexedVault.savePendingOpsAsync(pendingCloudOps).catch(() => {});
                 }
@@ -161,23 +171,68 @@
                 try {
                     cloudAvailable = true;
                     const remaining = [];
-                    for (const op of pendingCloudOps) {
+                    const newDeadLetters = [];
+                    const batchToRun = pendingCloudOps.slice();
+                    pendingCloudOps = [];
+                    const classify = (window.AlOstaIndexedVault && window.AlOstaIndexedVault.classifySyncError)
+                        ? window.AlOstaIndexedVault.classifySyncError
+                        : () => 'transient';
+
+                    for (const op of batchToRun) {
                         try {
                             const ref = rawDb.collection(op.colName).doc(op.id);
                             if (op.type === 'set') {
                                 if (op.merge) await ref.set(toRawPatch(op.data, false), { merge: true });
                                 else await ref.set(toRawPatch(op.data, true));
                             } else if (op.type === 'update') {
-                                await ref.update(toRawPatch(op.data));
+                                try {
+                                    await ref.update(toRawPatch(op.data));
+                                } catch (updErr) {
+                                    if (classify(updErr) === 'not_found') {
+                                        await ref.set(toRawPatch(op.data, false), { merge: true });
+                                    } else {
+                                        throw updErr;
+                                    }
+                                }
                             } else if (op.type === 'delete') {
                                 await ref.delete();
                             }
                         } catch (err) {
-                            remaining.push(op);
+                            const errKind = classify(err);
+                            const nextAttempts = (Number(op.attempts) || 0) + 1;
+                            if (errKind === 'permanent' || nextAttempts >= 6) {
+                                newDeadLetters.push({
+                                    ...op,
+                                    attempts: nextAttempts,
+                                    failedAt: Date.now(),
+                                    errorCode: String((err && err.code) || errKind),
+                                    errorMessage: String((err && err.message) || '').slice(0, 180)
+                                });
+                            } else {
+                                remaining.push({ ...op, attempts: nextAttempts });
+                            }
                         }
                     }
-                    pendingCloudOps = remaining;
+
+                    // Merge any new ops queued while flush was executing
+                    if (pendingCloudOps.length > 0) {
+                        const coalesce = window.AlOstaIndexedVault && window.AlOstaIndexedVault.coalescePendingOps;
+                        let merged = remaining;
+                        for (const freshOp of pendingCloudOps) {
+                            merged = coalesce ? coalesce(merged, freshOp, 500) : [...merged, freshOp];
+                        }
+                        pendingCloudOps = merged;
+                    } else {
+                        pendingCloudOps = remaining;
+                    }
+
                     if (window.AlOstaIndexedVault) {
+                        if (newDeadLetters.length > 0 && typeof window.AlOstaIndexedVault.loadDeadLetterOpsAsync === 'function') {
+                            try {
+                                const prevDead = await window.AlOstaIndexedVault.loadDeadLetterOpsAsync();
+                                await window.AlOstaIndexedVault.saveDeadLetterOpsAsync([...prevDead, ...newDeadLetters]);
+                            } catch (e) {}
+                        }
                         await window.AlOstaIndexedVault.savePendingOpsAsync(pendingCloudOps);
                         if (pendingCloudOps.length === 0) {
                             window.AlOstaIndexedVault.updateSyncStatus({ status: 'synced', pendingCount: 0 });
@@ -198,6 +253,18 @@
                         window.AlOstaIndexedVault.updateSyncStatus({ status: 'offline' });
                     }
                 });
+                if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+                    document.addEventListener('visibilitychange', () => {
+                        if (document.visibilityState === 'visible' && pendingCloudOps.length > 0) {
+                            flushPendingCloudOps();
+                        }
+                    });
+                }
+                setInterval(() => {
+                    if (pendingCloudOps.length > 0 && (!navigator || navigator.onLine !== false)) {
+                        flushPendingCloudOps();
+                    }
+                }, 30000);
             }
 
             const colListeners = {};
@@ -252,6 +319,7 @@
 
             const toRawPatch = (patch, stripDeletes = false) => {
                 const out = {};
+                const fv = (typeof firebase !== 'undefined' && firebase.firestore && firebase.firestore.FieldValue) ? firebase.firestore.FieldValue : null;
                 Object.keys(patch || {}).forEach(k => {
                     const v = patch[k];
                     if (v === undefined) return;
@@ -259,7 +327,13 @@
                         return;
                     }
                     if (v && v.__smartOp) {
-                        if (v._raw !== undefined) out[k] = v._raw;
+                        if (v._raw !== undefined) {
+                            out[k] = v._raw;
+                        } else if (v.__smartOp === 'DELETE_FIELD' && fv && typeof fv.delete === 'function') {
+                            out[k] = fv.delete();
+                        } else if (v.__smartOp === 'ARRAY_REMOVE' && fv && typeof fv.arrayRemove === 'function') {
+                            out[k] = fv.arrayRemove(v.val);
+                        }
                     } else if (v && typeof v === 'object' && !Array.isArray(v) && Object.getPrototypeOf(v) === Object.prototype) {
                         out[k] = toRawPatch(v, stripDeletes);
                     } else {
@@ -366,12 +440,20 @@
                         colObj[id] = applyChangesToLocal(colObj[id], data, merge);
                         persistStore(false, colName);
                         notifyCollection(colName);
-                        if (rawDb && cloudAvailable) {
+                        if (rawDb && cloudAvailable && (!navigator || navigator.onLine !== false)) {
                             const rawPatch = toRawPatch(data, !merge);
                             const p = merge
                                 ? rawDb.collection(colName).doc(id).set(rawPatch, { merge: true })
                                 : rawDb.collection(colName).doc(id).set(rawPatch);
-                            p.catch(() => {});
+                            p.then(() => {
+                                if (window.AlOstaIndexedVault && pendingCloudOps.length === 0) {
+                                    window.AlOstaIndexedVault.updateSyncStatus({ status: 'synced' });
+                                }
+                            }).catch(() => {
+                                queuePendingOp({ type: 'set', colName, id, data, merge });
+                            });
+                        } else {
+                            queuePendingOp({ type: 'set', colName, id, data, merge });
                         }
                     },
                     update: async (data) => {
@@ -379,8 +461,16 @@
                         colObj[id] = applyChangesToLocal(colObj[id] || {}, data, true);
                         persistStore(false, colName);
                         notifyCollection(colName);
-                        if (rawDb && cloudAvailable) {
-                            rawDb.collection(colName).doc(id).update(toRawPatch(data)).catch(() => {});
+                        if (rawDb && cloudAvailable && (!navigator || navigator.onLine !== false)) {
+                            rawDb.collection(colName).doc(id).update(toRawPatch(data)).then(() => {
+                                if (window.AlOstaIndexedVault && pendingCloudOps.length === 0) {
+                                    window.AlOstaIndexedVault.updateSyncStatus({ status: 'synced' });
+                                }
+                            }).catch(() => {
+                                queuePendingOp({ type: 'update', colName, id, data, merge: true });
+                            });
+                        } else {
+                            queuePendingOp({ type: 'update', colName, id, data, merge: true });
                         }
                     },
                     delete: async () => {
@@ -388,8 +478,16 @@
                         delete colObj[id];
                         persistStore(true, colName);
                         notifyCollection(colName);
-                        if (rawDb && cloudAvailable) {
-                            rawDb.collection(colName).doc(id).delete().catch(() => {});
+                        if (rawDb && cloudAvailable && (!navigator || navigator.onLine !== false)) {
+                            rawDb.collection(colName).doc(id).delete().then(() => {
+                                if (window.AlOstaIndexedVault && pendingCloudOps.length === 0) {
+                                    window.AlOstaIndexedVault.updateSyncStatus({ status: 'synced' });
+                                }
+                            }).catch(() => {
+                                queuePendingOp({ type: 'delete', colName, id, data: null, merge: false });
+                            });
+                        } else {
+                            queuePendingOp({ type: 'delete', colName, id, data: null, merge: false });
                         }
                     },
                     onSnapshot: (cb) => {
@@ -403,6 +501,7 @@
                             try {
                                 rawUnsub = rawDb.collection(colName).doc(id).onSnapshot(
                                     (snap) => {
+                                        if (hasPendingOpFor(colName, id)) return;
                                         const colObj = ensureCol(colName);
                                         if (snap && snap.exists) {
                                             colObj[id] = snap.data();
@@ -436,7 +535,7 @@
 
                 if (typeof snap.docChanges === 'function') {
                     snap.docChanges().forEach(ch => {
-                        if (ch.type === 'removed' && ch.doc) {
+                        if (ch.type === 'removed' && ch.doc && !hasPendingOpFor(colName, ch.doc.id)) {
                             delete colObj[ch.doc.id];
                         }
                     });
@@ -445,18 +544,20 @@
                 const liveIds = new Set();
                 snap.docs.forEach(d => {
                     liveIds.add(d.id);
-                    colObj[d.id] = d.data();
+                    if (!hasPendingOpFor(colName, d.id)) {
+                        colObj[d.id] = d.data();
+                    }
                 });
 
-                // CRITICAL: Only reconcile missing local docs when query is NOT truncated by .limit(n)
+                // CRITICAL: Only reconcile missing local docs when query is NOT truncated by .limit(n) and doc has no pending offline op
                 if (!fromCache && (!limitCount || limitCount <= 0)) {
                     if (!filters || filters.length === 0) {
                         Object.keys(colObj).forEach(k => {
-                            if (!liveIds.has(k)) delete colObj[k];
+                            if (!liveIds.has(k) && !hasPendingOpFor(colName, k)) delete colObj[k];
                         });
                     } else {
                         Object.keys(colObj).forEach(k => {
-                            if (matchesFilters(colObj[k], filters) && !liveIds.has(k)) {
+                            if (matchesFilters(colObj[k], filters) && !liveIds.has(k) && !hasPendingOpFor(colName, k)) {
                                 delete colObj[k];
                             }
                         });
@@ -593,7 +694,7 @@
                             persistStore(true, Array.from(touchedCols));
                             touchedCols.forEach(c => notifyCollection(c));
 
-                            if (rawDb && cloudAvailable && typeof rawDb.batch === 'function') {
+                            if (rawDb && cloudAvailable && typeof rawDb.batch === 'function' && (!navigator || navigator.onLine !== false)) {
                                 // Auto-chunk every 450 operations to stay safely under Firestore's 500-op hard limit
                                 const CHUNK_SIZE = 450;
                                 for (let start = 0; start < ops.length; start += CHUNK_SIZE) {
@@ -627,10 +728,23 @@
                                         });
                                     }
                                 }
+                            } else {
+                                ops.forEach(op => {
+                                    if (op.docRef && op.docRef._colName && op.docRef.id) {
+                                        queuePendingOp({
+                                            type: op.type,
+                                            colName: op.docRef._colName,
+                                            id: op.docRef.id,
+                                            data: op.data,
+                                            merge: Boolean(op.setOpts && op.setOpts.merge)
+                                        });
+                                    }
+                                });
                             }
                         }
                     };
-                }
+                },
+                flushPendingOps: flushPendingCloudOps
             };
         };
 
@@ -871,6 +985,23 @@
                 return creds;
             };
 
+            // Backward-compatibility verifier for legacy Dashboard v3 hashes (`v3$pbkdf2-sha256$<iterations>$<saltHex>$<dkHex>`)
+            const computeLegacyDashboardPbkdf2Hex = (passwordStr, saltHex, iterations = 2500) => {
+                const rounds = Math.max(500, Math.min(10000, parseInt(iterations, 10) || 2500));
+                const pwdBytes = utf8ToBytes(`${passwordStr}::${MASTER_PEPPER}`);
+                const saltBytes = utf8ToBytes(saltHex);
+                const saltWithBlock = new Uint8Array(saltBytes.length + 4);
+                saltWithBlock.set(saltBytes);
+                saltWithBlock[saltBytes.length + 3] = 1;
+                let u = hmacSha256Bytes(pwdBytes, saltWithBlock);
+                const t = new Uint8Array(u);
+                for (let i = 1; i < rounds; i++) {
+                    u = hmacSha256Bytes(pwdBytes, u);
+                    for (let j = 0; j < 32; j++) t[j] ^= u[j];
+                }
+                return bytesToHex(t);
+            };
+
             const verifyPassword = (inputPassword, docData, saltContext = '') => {
                 if (!docData) return { valid: false, needsUpgrade: false };
                 const cleanInput = String(inputPassword || '').trim();
@@ -879,12 +1010,25 @@
                 if (docData.passwordHash && String(docData.passwordHash).startsWith('v3$pbkdf2-sha256$')) {
                     const parts = String(docData.passwordHash).split('$');
                     if (parts.length === 5) {
-                        const saltHex = parts[2];
-                        const rounds = parseInt(parts[3], 10) || 2048;
-                        const computedV3 = hashPasswordV3(cleanInput, saltHex, rounds);
-                        if (constantTimeEqual(computedV3, docData.passwordHash)) {
-                            const hasLegacySecrets = Boolean((docData.password && docData.password !== ENCRYPTED_MASK) || docData.passwordCipher);
-                            return { valid: true, needsUpgrade: hasLegacySecrets };
+                        // Canonical v3 format: v3$pbkdf2-sha256$<saltHex>$<rounds>$<dkHex>
+                        if (/^[0-9a-fA-F]{16,64}$/.test(parts[2]) && /^\d+$/.test(parts[3])) {
+                            const saltHex = parts[2];
+                            const rounds = parseInt(parts[3], 10) || 2048;
+                            const computedV3 = hashPasswordV3(cleanInput, saltHex, rounds);
+                            if (constantTimeEqual(computedV3, docData.passwordHash)) {
+                                const hasLegacySecrets = Boolean((docData.password && docData.password !== ENCRYPTED_MASK) || docData.passwordCipher);
+                                return { valid: true, needsUpgrade: hasLegacySecrets };
+                            }
+                        }
+                        // Legacy Dashboard v3 format: v3$pbkdf2-sha256$<iterations>$<saltHex>$<dkHex> -> verify & auto-upgrade
+                        if (/^\d+$/.test(parts[2]) && /^[0-9a-fA-F]{16,64}$/.test(parts[3])) {
+                            const legacyRounds = parseInt(parts[2], 10) || 2500;
+                            const legacySalt = parts[3];
+                            const expectedDk = parts[4];
+                            const computedLegacy = computeLegacyDashboardPbkdf2Hex(cleanInput, legacySalt, legacyRounds);
+                            if (constantTimeEqual(computedLegacy, expectedDk)) {
+                                return { valid: true, needsUpgrade: true };
+                            }
                         }
                     }
                 }
@@ -926,14 +1070,19 @@
                     if (!stored) return null;
                     if (stored.startsWith('{')) {
                         const parsedLegacy = JSON.parse(stored);
+                        if (!parsedLegacy || typeof parsedLegacy !== 'object' || Object.keys(parsedLegacy).length === 0) return null;
                         saveSecureSession(storageKey, parsedLegacy);
                         return parsedLegacy;
                     }
                     if (stored.startsWith('ENC_GCM_V2:') && window.AndroidApp && typeof window.AndroidApp.decryptVaultPayload === 'function') {
                         stored = window.AndroidApp.decryptVaultPayload(stored) || '';
                     }
+                    if (!stored) return null;
                     const jsonStr = stored.startsWith('enc2$') ? decryptSecret(stored, `session::${storageKey}`) : stored;
-                    return jsonStr ? JSON.parse(jsonStr) : null;
+                    if (!jsonStr) return null;
+                    const parsed = JSON.parse(jsonStr);
+                    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || Object.keys(parsed).length === 0) return null;
+                    return parsed;
                 } catch (e) {
                     return null;
                 }
@@ -983,6 +1132,7 @@
                 sha256Hex,
                 hmacSha256Hex,
                 hashPassword,
+                hashPasswordV3,
                 encryptSecret,
                 decryptSecret,
                 buildProtectedCredentials,
@@ -1570,13 +1720,12 @@
         };
 
         // =========================================================================
-        // FREE INSTANT MULTI-CHANNEL PUSH ACCELERATOR (OneSignal Free API + ntfy.sh Zero-Key Relay)
+        // FREE INSTANT PUSH ACCELERATOR (Non-Guessable SHA-256 ntfy.sh Relay — Zero Client Secret Keys)
         // =========================================================================
         const AlOstaInstantPush = (() => {
             let cloudCfg = {
                 instantPushEnabled: true,
                 oneSignalAppId: '',
-                oneSignalRestKey: '',
                 ntfyTopicPrefix: 'alosta_iq_v32'
             };
             let activeSse = null;
@@ -1587,14 +1736,18 @@
                 return {
                     enabled: cloudCfg.instantPushEnabled !== false,
                     oneSignalAppId: String(cloudCfg.oneSignalAppId || '').trim(),
-                    oneSignalRestKey: String(cloudCfg.oneSignalRestKey || '').trim(),
                     ntfyTopicPrefix: String(cloudCfg.ntfyTopicPrefix || 'alosta_iq_v32').trim() || 'alosta_iq_v32'
                 };
             };
 
+            // Cryptographically non-guessable per-account channel token (prevents topic guessing/spoofing)
             const buildSafeTopic = (prefix, role, userId) => {
-                const raw = `${prefix}_${String(role || '').toLowerCase()}_${String(userId || '').trim()}`;
-                return raw.replace(/[^a-zA-Z0-9_-]/g, '');
+                const cleanPrefix = String(prefix || 'alosta_iq_v32').trim() || 'alosta_iq_v32';
+                const cleanRole = String(role || '').trim().toLowerCase();
+                const cleanUser = String(userId || '').trim();
+                if (!cleanUser) return '';
+                const digest = AlOstaCrypto.sha256Hex(`${cleanPrefix}::${cleanRole}::${cleanUser}`).slice(0, 24);
+                return `alosta_ch_${digest}`;
             };
 
             const syncCloudConfig = (cfg = {}) => {
@@ -1603,7 +1756,6 @@
                     ...cloudCfg,
                     instantPushEnabled: cfg.instantPushEnabled !== false,
                     oneSignalAppId: cfg.oneSignalAppId !== undefined ? String(cfg.oneSignalAppId || '').trim() : cloudCfg.oneSignalAppId,
-                    oneSignalRestKey: cfg.oneSignalRestKey !== undefined ? String(cfg.oneSignalRestKey || '').trim() : cloudCfg.oneSignalRestKey,
                     ntfyTopicPrefix: cfg.ntfyTopicPrefix !== undefined ? (String(cfg.ntfyTopicPrefix || '').trim() || 'alosta_iq_v32') : cloudCfg.ntfyTopicPrefix
                 };
             };
@@ -1614,47 +1766,19 @@
                 const cfg = getEffectiveConfig();
                 if (!cfg.enabled) return false;
 
-                const jobs = [];
-                // Channel 1: Optional Free OneSignal REST Push API Key
-                if (cfg.oneSignalAppId && cfg.oneSignalRestKey) {
-                    const tagVal = `${String(targetRole || '').toLowerCase()}_${cleanId}`;
-                    jobs.push(
-                        fetch('https://onesignal.com/api/v1/notifications', {
-                            method: 'POST',
-                            headers: {
-                                'Content-Type': 'application/json; charset=utf-8',
-                                'Authorization': `Basic ${cfg.oneSignalRestKey}`
-                            },
-                            body: JSON.stringify({
-                                app_id: cfg.oneSignalAppId,
-                                headings: { en: String(title), ar: String(title) },
-                                contents: { en: String(body || title), ar: String(body || title) },
-                                priority: 10,
-                                filters: [{ field: 'tag', key: 'alosta_target', relation: '=', value: tagVal }]
-                            })
-                        }).catch(() => null)
-                    );
-                }
-
-                // Channel 2: Built-in Zero-Key Free Instant Push Relay (ntfy.sh)
                 const topic = buildSafeTopic(cfg.ntfyTopicPrefix, targetRole, cleanId);
-                if (topic) {
-                    jobs.push(
-                        fetch('https://ntfy.sh', {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({
-                                topic,
-                                title: String(title),
-                                message: String(body || title),
-                                priority: 4
-                            })
-                        }).catch(() => null)
-                    );
-                }
-
+                if (!topic) return false;
                 try {
-                    await Promise.all(jobs);
+                    await fetch('https://ntfy.sh', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            topic,
+                            title: String(title),
+                            message: String(body || title),
+                            priority: 4
+                        })
+                    }).catch(() => null);
                     return true;
                 } catch (e) {
                     return false;
@@ -1826,13 +1950,39 @@
         };
 
         class ErrorBoundary extends React.Component {
-            constructor(props) { super(props); this.state = { hasError: false }; }
-            static getDerivedStateFromError() { return { hasError: true }; }
+            constructor(props) { super(props); this.state = { hasError: false, errorHint: '' }; }
+            static getDerivedStateFromError(err) {
+                return { hasError: true, errorHint: err && err.message ? String(err.message).slice(0, 120) : '' };
+            }
+            componentDidCatch(err, info) {
+                try { console.error('AlOsta ErrorBoundary caught:', err, info); } catch (e) {}
+            }
             render() {
                 if (this.state.hasError) return (
-                    <div className="p-10 text-center">
-                        <h2 className="text-red-500 font-bold">حدث خطأ غير متوقع. يرجى تحديث الصفحة.</h2>
-                        <button onClick={() => window.location.reload()} className="mt-4 px-5 py-2.5 bg-indigo-600 text-white rounded-xl font-bold">تحديث</button>
+                    <div className="min-h-screen flex items-center justify-center p-6 bg-slate-50 dark:bg-slate-950 text-center">
+                        <div className="max-w-sm w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 shadow-xl">
+                            <div className="text-4xl mb-3">🛡️</div>
+                            <h2 className="text-rose-600 dark:text-rose-400 font-black text-base">حدث خلل مؤقت في عرض الشاشة</h2>
+                            <p className="text-xs text-slate-500 dark:text-slate-400 font-bold mt-2 leading-relaxed">
+                                بياناتك المالية واليومية محفوظة بأمان. اضغط للمتابعة أو تحديث التطبيق.
+                            </p>
+                            <div className="flex gap-2 mt-5">
+                                <button
+                                    type="button"
+                                    onClick={() => this.setState({ hasError: false, errorHint: '' })}
+                                    className="flex-1 py-3 bg-emerald-600 text-white rounded-2xl font-black text-xs"
+                                >
+                                    متابعة
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => window.location.reload()}
+                                    className="flex-1 py-3 bg-indigo-600 text-white rounded-2xl font-black text-xs"
+                                >
+                                    تحديث التطبيق
+                                </button>
+                            </div>
+                        </div>
                     </div>
                 );
                 return this.props.children;
@@ -4950,7 +5100,7 @@
             const telemetryLegacyCheckRef = useRef(0);
             const [isInitialSyncing, setIsInitialSyncing] = useState(true);
             const [marketLoading, setMarketLoading] = useState(false);
-            const [dbQueryLimit, setDbQueryLimit] = useState(300);
+            const [dbQueryLimit, setDbQueryLimit] = useState(1000);
             const [ledgerArchiveLoaded, setLedgerArchiveLoaded] = useState(false);
             const [storesFetchLimit, setStoresFetchLimit] = useState(60);
             const [storeProductsFetchLimit, setStoreProductsFetchLimit] = useState(100);
@@ -5295,6 +5445,11 @@
                 const syncTimer = setTimeout(() => setIsInitialSyncing(false), 650);
                 const activeLedgerLimit = ledgerArchiveLoaded ? 0 : dbQueryLimit;
                 const applyLimit = (q) => (activeLedgerLimit > 0 ? q.limit(activeLedgerLimit) : q);
+                const ensureCompleteFinancialLedger = (docCount) => {
+                    if (!ledgerArchiveLoaded && activeLedgerLimit > 0 && docCount >= activeLedgerLimit) {
+                        setLedgerArchiveLoaded(true);
+                    }
+                };
 
                 const unsubs = [
                     db.collection('projects').where('adminId', '==', adminId).onSnapshot(s => {
@@ -5307,10 +5462,20 @@
                     }),
                     // NOTE: Permanent `worker_telemetry` collection listener REMOVED to cut telemetry reads by ~95%!
                     // Replaced below by O(1) Single-Doc Crew Board (`worker_telemetry/crew_<adminId>`) + On-Demand Live Radar Lease.
-                    applyLimit(db.collection('expenses').where('adminId', '==', adminId)).onSnapshot(s => setData(p => ({ ...p, expenses: s.docs.map(x => ({ id: x.id, ...x.data() })) }))),
-                    applyLimit(db.collection('payments').where('adminId', '==', adminId)).onSnapshot(s => setData(p => ({ ...p, payments: s.docs.map(x => ({ id: x.id, ...x.data() })) }))),
-                    applyLimit(db.collection('advances').where('adminId', '==', adminId)).onSnapshot(s => setData(p => ({ ...p, advances: s.docs.map(x => ({ id: x.id, ...x.data() })) }))),
+                    applyLimit(db.collection('expenses').where('adminId', '==', adminId)).onSnapshot(s => {
+                        ensureCompleteFinancialLedger(s.docs.length);
+                        setData(p => ({ ...p, expenses: s.docs.map(x => ({ id: x.id, ...x.data() })) }));
+                    }),
+                    applyLimit(db.collection('payments').where('adminId', '==', adminId)).onSnapshot(s => {
+                        ensureCompleteFinancialLedger(s.docs.length);
+                        setData(p => ({ ...p, payments: s.docs.map(x => ({ id: x.id, ...x.data() })) }));
+                    }),
+                    applyLimit(db.collection('advances').where('adminId', '==', adminId)).onSnapshot(s => {
+                        ensureCompleteFinancialLedger(s.docs.length);
+                        setData(p => ({ ...p, advances: s.docs.map(x => ({ id: x.id, ...x.data() })) }));
+                    }),
                     applyLimit(db.collection('attendance').where('adminId', '==', adminId)).onSnapshot(s => {
+                        ensureCompleteFinancialLedger(s.docs.length);
                         const raw = s.docs.map(x => ({ id: x.id, ...x.data() }));
                         setData(p => ({ ...p, attendance: dedupeAttendanceByWorkerDay(raw, true) }));
                     }),
@@ -7823,9 +7988,20 @@
                                         }
                                     ></span>
                                     {syncStatusInfo.pendingCount > 0 && (
-                                        <span className="px-1.5 py-0.5 rounded-md text-[9px] font-black bg-amber-100 dark:bg-amber-950/70 text-amber-700 dark:text-amber-300 shrink-0">
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                haptic();
+                                                if (db && typeof db.flushPendingOps === 'function') {
+                                                    db.flushPendingOps();
+                                                    addToast(lang === 'ar' ? 'جاري مزامنة السجلات المعلّقة مع السحابة...' : 'Syncing pending records...');
+                                                }
+                                            }}
+                                            className="px-2 py-0.5 rounded-md text-[10px] font-black bg-amber-100 dark:bg-amber-950/70 text-amber-700 dark:text-amber-300 border border-amber-300/60 dark:border-amber-700/60 shrink-0 btn-press"
+                                            title={lang === 'ar' ? 'اضغط لإعادة المزامنة الآن' : 'Tap to retry sync now'}
+                                        >
                                             ⏳ {syncStatusInfo.pendingCount}
-                                        </span>
+                                        </button>
                                     )}
                                     {!selectedProject && !openedShowroomId && isContractorPro && (
                                         <button

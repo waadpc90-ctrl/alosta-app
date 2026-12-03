@@ -62,6 +62,14 @@ class ExampleUnitTest {
         assertFalse(AlOstaSecurityVault.isSafeIntentUrl("file:///data/data/com.aistudio.alosta.wpc90x/"))
         assertFalse(AlOstaSecurityVault.isSafeIntentUrl("content://com.android.contacts/contacts"))
         assertFalse(AlOstaSecurityVault.isSafeIntentUrl("data:text/html,<script>alert(1)</script>"))
+        // Hardened intent:// checks: allow clean external intents, reject embedded script/file/component hijacking
+        assertTrue(AlOstaSecurityVault.isSafeIntentUrl("intent://maps.google.com/maps?q=33.3,44.3#Intent;scheme=https;end"))
+        assertFalse(AlOstaSecurityVault.isSafeIntentUrl("intent://evil#Intent;S.browser_fallback_url=javascript:alert(1);end"))
+        assertFalse(AlOstaSecurityVault.isSafeIntentUrl("intent://x#Intent;component=com.aistudio.alosta.wpc90x/.MainActivity;end"))
+        assertFalse(AlOstaSecurityVault.isSafeIntentUrl("intent://x#Intent;scheme=file:///etc/passwd;end"))
+
+        // Malformed encrypted payloads must return empty string rather than fake '{}' session JSON
+        assertEquals("", AlOstaSecurityVault.decryptAtRest("ENC_GCM_V2:corrupted_without_colon"))
     }
 
     @Test

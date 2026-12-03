@@ -274,6 +274,53 @@ object AlOstaApkUpdater {
         }
     }
 
+    private fun extractSigningCertSha256Set(pkgInfo: android.content.pm.PackageInfo?): Set<String> {
+        if (pkgInfo == null) return emptySet()
+        val rawSigs: Array<android.content.pm.Signature>? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val sInfo = pkgInfo.signingInfo
+            if (sInfo == null) {
+                null
+            } else if (sInfo.hasMultipleSigners()) {
+                sInfo.apkContentsSigners
+            } else {
+                sInfo.signingCertificateHistory
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            pkgInfo.signatures
+        }
+        if (rawSigs.isNullOrEmpty()) return emptySet()
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        return rawSigs.mapNotNull { sig ->
+            try {
+                md.reset()
+                md.digest(sig.toByteArray()).joinToString("") { "%02x".format(it) }
+            } catch (_: Exception) {
+                null
+            }
+        }.toSet()
+    }
+
+    fun verifySigningCertificatesMatch(context: Context, apkFile: File): Boolean {
+        return try {
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                PackageManager.GET_SIGNING_CERTIFICATES
+            } else {
+                @Suppress("DEPRECATION")
+                PackageManager.GET_SIGNATURES
+            }
+            val installedInfo = context.packageManager.getPackageInfo(context.packageName, flags)
+            val archiveInfo = context.packageManager.getPackageArchiveInfo(apkFile.absolutePath, flags)
+            val installedCerts = extractSigningCertSha256Set(installedInfo)
+            val archiveCerts = extractSigningCertSha256Set(archiveInfo)
+            if (installedCerts.isEmpty()) return true
+            if (archiveCerts.isEmpty()) return false
+            installedCerts.any { it in archiveCerts }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     fun launchPackageInstaller(
         context: Context,
         apkFile: File? = lastDownloadedApk,
@@ -836,6 +883,17 @@ object AlOstaApkUpdater {
                             notifyWebView(webViewProvider, "error", 0, mismatchMsg)
                             return@Thread
                         }
+                        if (!verifySigningCertificatesMatch(context, readyApk)) {
+                            readyApk.delete()
+                            isDownloading = false
+                            notifyWebView(
+                                webViewProvider,
+                                "error",
+                                0,
+                                "⛔ فشل التحقق من التوقيع الرقمي لملف التحديث! تم رفض الملف وحذفه لحماية جهازك وبياناتك."
+                            )
+                            return@Thread
+                        }
                         val archiveVersionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                             archiveInfo.longVersionCode
                         } else {
@@ -876,7 +934,7 @@ object AlOstaApkUpdater {
                         webViewProvider,
                         "ready",
                         100,
-                        "اكتمل التحميل بنجاح! جاري فتح نافذة تثبيت التطبيق..."
+                        "اكتمل التحميل والتحقق الأمني بنجاح! جاري فتح نافذة تثبيت التطبيق..."
                     )
                     launchPackageInstaller(context, readyApk, webViewProvider)
                 } else {

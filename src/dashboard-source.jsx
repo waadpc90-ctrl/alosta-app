@@ -17,7 +17,7 @@
             if (l) l.style.display = 'none';
         })();
 
-        const APP_VERSION = "1.0.40";
+        const APP_VERSION = "1.0.42";
         const { useState, useEffect, useMemo, useRef } = React;
 
         const firebaseConfig = {
@@ -289,19 +289,15 @@
                 return sha256Bytes(outer);
             };
 
-            const pbkdf2Sha256Hex = (passwordStr, saltHex, iterations = 2500) => {
-                const pwdBytes = utf8ToBytes(`${passwordStr}::${MASTER_PEPPER}`);
-                const saltBytes = utf8ToBytes(saltHex);
-                const saltWithBlock = new Uint8Array(saltBytes.length + 4);
-                saltWithBlock.set(saltBytes);
-                saltWithBlock[saltBytes.length + 3] = 1;
-                let u = hmacSha256Bytes(pwdBytes, saltWithBlock);
-                const t = new Uint8Array(u);
-                for (let i = 1; i < iterations; i++) {
-                    u = hmacSha256Bytes(pwdBytes, u);
-                    for (let j = 0; j < 32; j++) t[j] ^= u[j];
+            const constantTimeEqual = (a, b) => {
+                const sa = String(a || '');
+                const sb = String(b || '');
+                const len = Math.max(sa.length, sb.length);
+                let diff = sa.length ^ sb.length;
+                for (let i = 0; i < len; i++) {
+                    diff |= (sa.charCodeAt(i) || 0) ^ (sb.charCodeAt(i) || 0);
                 }
-                return bytesToHex(t);
+                return diff === 0;
             };
 
             const randomHex = (byteLen = 16) => {
@@ -314,21 +310,55 @@
                 return bytesToHex(buf);
             };
 
-            const hashPasswordV3 = (rawPassword, existingSaltHex = '', iterations = 2500) => {
-                const clean = String(rawPassword || '').trim();
-                if (!clean) return '';
-                const saltHex = existingSaltHex || randomHex(16);
-                const dkHex = pbkdf2Sha256Hex(clean, saltHex, iterations);
-                return `v3$pbkdf2-sha256$${iterations}$${saltHex}$${dkHex}`;
+            // Canonical V3 Salted Key Derivation — 100% identical to Main App (`v3$pbkdf2-sha256$<saltHex>$<rounds>$<dkHex>`)
+            const hashPasswordV3 = (rawPassword, existingSaltHex = '', iterations = 2048) => {
+                const pwd = String(rawPassword || '').trim();
+                if (!pwd) return '';
+                const saltHex = (existingSaltHex && /^[0-9a-fA-F]{16,64}$/.test(existingSaltHex))
+                    ? existingSaltHex.toLowerCase()
+                    : randomHex(16);
+                const rounds = Math.max(512, Math.min(8192, parseInt(iterations, 10) || 2048));
+                const keyBytes = utf8ToBytes(`alosta_v3::${saltHex}`);
+                let state = utf8ToBytes(`${pwd}::${saltHex}`);
+                for (let r = 0; r < rounds; r++) {
+                    state = hmacSha256Bytes(keyBytes, state);
+                }
+                return `v3$pbkdf2-sha256$${saltHex}$${rounds}$${bytesToHex(state)}`;
             };
 
             const hashPassword = (rawPassword, saltContext = '') => {
-                const clean = String(rawPassword || '').trim();
-                if (!clean) return '';
-                const normSalt = String(saltContext || 'global').trim().toLowerCase();
-                const r1 = bytesToHex(hmacSha256Bytes(utf8ToBytes(MASTER_PEPPER), utf8ToBytes(`${normSalt}::${clean}`)));
-                const r2 = bytesToHex(sha256Bytes(utf8ToBytes(`ALOSTA_V2_ROUND2::${r1}::${normSalt}::${MASTER_PEPPER}`)));
-                return `v2$sha256$${r2}`;
+                const pwd = String(rawPassword || '').trim();
+                if (!pwd) return '';
+                const normSalt = String(saltContext || 'default').trim().toLowerCase();
+                const saltHex = bytesToHex(sha256Bytes(utf8ToBytes(`salt::${MASTER_PEPPER}::${normSalt}`))).substring(0, 24);
+                const keyBytes = utf8ToBytes(`${MASTER_PEPPER}::${saltHex}::${normSalt}`);
+                let state = utf8ToBytes(`${pwd}::${saltHex}`);
+                for (let r = 0; r < 128; r++) {
+                    state = hmacSha256Bytes(keyBytes, state);
+                }
+                return `v2$sha256$${saltHex}$${bytesToHex(state)}`;
+            };
+
+            const verifyPassword = (inputPassword, docData, saltContext = '') => {
+                if (!docData) return { valid: false, needsUpgrade: false };
+                const cleanInput = String(inputPassword || '').trim();
+                if (!cleanInput) return { valid: false, needsUpgrade: false };
+                if (docData.passwordHash && String(docData.passwordHash).startsWith('v3$pbkdf2-sha256$')) {
+                    const parts = String(docData.passwordHash).split('$');
+                    if (parts.length === 5 && /^[0-9a-fA-F]{16,64}$/.test(parts[2]) && /^\d+$/.test(parts[3])) {
+                        const computed = hashPasswordV3(cleanInput, parts[2], parseInt(parts[3], 10) || 2048);
+                        if (constantTimeEqual(computed, docData.passwordHash)) {
+                            return { valid: true, needsUpgrade: false };
+                        }
+                    }
+                }
+                if (docData.passwordHash && String(docData.passwordHash).startsWith('v2$')) {
+                    const computed = hashPassword(cleanInput, saltContext);
+                    if (constantTimeEqual(computed, docData.passwordHash)) {
+                        return { valid: true, needsUpgrade: true };
+                    }
+                }
+                return { valid: false, needsUpgrade: false };
             };
 
             const buildProtectedCredentials = (rawPassword, saltContext = '', forUpdate = false) => {
@@ -391,8 +421,10 @@
 
             return {
                 ENCRYPTED_MASK,
+                constantTimeEqual,
                 hashPassword,
                 hashPasswordV3,
+                verifyPassword,
                 buildProtectedCredentials,
                 sanitizeText,
                 sanitizeImageUrl,
@@ -2637,6 +2669,19 @@
                 return '';
             });
 
+            // Platform Admin Authentication Gate (protects Dashboard from unauthorized access)
+            const [dashAuthState, setDashAuthState] = useState('checking'); // checking | setup | locked | unlocked
+            const [dashAuthDoc, setDashAuthDoc] = useState(null);
+            const [dashAuthPass, setDashAuthPass] = useState('');
+            const [dashAuthConfirm, setDashAuthConfirm] = useState('');
+            const [dashAuthErr, setDashAuthErr] = useState('');
+            const [dashAuthBusy, setDashAuthBusy] = useState(false);
+            const [dashLockUntil, setDashLockUntil] = useState(() =>
+                window.AlOstaSecurityGuard ? window.AlOstaSecurityGuard.getLockoutState().lockUntil : 0
+            );
+            const [dashNewPass, setDashNewPass] = useState('');
+            const [dashNewPassConfirm, setDashNewPassConfirm] = useState('');
+
             const [activeTab, setActiveTab] = useState('stores'); // contractors | workers | stores | announcements | settings
             const [storesSubTab, setStoresSubTab] = useState('list'); // list | products | orders
             const [searchQ, setSearchQ] = useState('');
@@ -2891,8 +2936,225 @@
                 }, 4000);
             };
 
-            // 1) Lightweight Always-On Config Listener (1 doc) + Server-Side Count Aggregation (1/1000th read cost)
+            const registerPlatformAdminUid = async () => {
+                try {
+                    const uid = (window.firebase && firebase.auth && firebase.auth().currentUser)
+                        ? firebase.auth().currentUser.uid
+                        : (window.AlOstaSecurityGuard ? await window.AlOstaSecurityGuard.ensureFirebaseAuthUid() : null);
+                    if (uid) {
+                        await db.collection('platform_admins').doc(uid).set({
+                            active: true,
+                            role: 'platform_admin',
+                            lastUnlockAt: new Date().toISOString()
+                        }, { merge: true });
+                        try { sessionStorage.setItem('alosta_dash_unlock_uid', uid); } catch (e) {}
+                    }
+                    return uid;
+                } catch (e) {
+                    return null;
+                }
+            };
+
+            const handleSetupDashboardPassword = async (e) => {
+                e.preventDefault();
+                if (dashAuthBusy) return;
+                const p1 = String(dashAuthPass || '').trim();
+                const p2 = String(dashAuthConfirm || '').trim();
+                if (p1.length < 8) {
+                    setDashAuthErr('⚠️ يجب أن تكون كلمة مرور المدير 8 أحرف أو أرقام على الأقل.');
+                    return;
+                }
+                if (p1 !== p2) {
+                    setDashAuthErr('⚠️ كلمتا المرور غير متطابقتين.');
+                    return;
+                }
+                setDashAuthBusy(true);
+                setDashAuthErr('');
+                try {
+                    const uid = await registerPlatformAdminUid();
+                    const creds = AlOstaCrypto.buildProtectedCredentials(p1, 'platform_dashboard_admin', false);
+                    const authPayload = {
+                        ...creds,
+                        claimedAt: new Date().toISOString(),
+                        claimedByUid: uid || 'admin_setup'
+                    };
+                    await db.collection('settings').doc('dashboard_auth').set(authPayload, { merge: true });
+                    setDashAuthDoc(authPayload);
+                    setDashAuthPass('');
+                    setDashAuthConfirm('');
+                    setDashAuthState('unlocked');
+                    addToast('🔐 تم تأمين لوحة التحكم بكلمة مرور المدير بنجاح ✓');
+                } catch (err) {
+                    setDashAuthErr('تعذر حفظ كلمة مرور المدير، تحقق من الاتصال وصلاحيات Firestore.');
+                } finally {
+                    setDashAuthBusy(false);
+                }
+            };
+
+            const handleUnlockDashboard = async (e) => {
+                e.preventDefault();
+                if (dashAuthBusy) return;
+                const now = Date.now();
+                if (dashLockUntil > now) {
+                    const secs = Math.ceil((dashLockUntil - now) / 1000);
+                    setDashAuthErr(`⏳ تم تقييد المحاولات مؤقتاً، يرجى الانتظار ${secs} ثانية.`);
+                    return;
+                }
+                const p = String(dashAuthPass || '').trim();
+                if (!p) {
+                    setDashAuthErr('يرجى إدخال كلمة مرور المدير.');
+                    return;
+                }
+                setDashAuthBusy(true);
+                setDashAuthErr('');
+                try {
+                    let latestAuth = dashAuthDoc;
+                    try {
+                        const snap = await db.collection('settings').doc('dashboard_auth').get();
+                        if (snap && snap.exists) latestAuth = snap.data();
+                    } catch (e) {}
+                    const check = AlOstaCrypto.verifyPassword(p, latestAuth, 'platform_dashboard_admin');
+                    if (!check.valid) {
+                        if (window.AlOstaSecurityGuard) {
+                            const st = window.AlOstaSecurityGuard.recordFailedLoginAttempt();
+                            setDashLockUntil(st.lockUntil || 0);
+                        }
+                        setDashAuthErr('⛔ كلمة مرور المدير غير صحيحة.');
+                        return;
+                    }
+                    if (window.AlOstaSecurityGuard) {
+                        window.AlOstaSecurityGuard.resetLoginAttempts();
+                        setDashLockUntil(0);
+                    }
+                    await registerPlatformAdminUid();
+                    setDashAuthPass('');
+                    setDashAuthState('unlocked');
+                    addToast('👑 مرحباً بك في لوحة تحكم الأسطة المركزية ✓');
+                } catch (err) {
+                    setDashAuthErr('تعذر التحقق من كلمة المرور، تحقق من الاتصال.');
+                } finally {
+                    setDashAuthBusy(false);
+                }
+            };
+
+            const handleLockDashboardNow = () => {
+                try { sessionStorage.removeItem('alosta_dash_unlock_uid'); } catch (e) {}
+                setDashAuthPass('');
+                setDashAuthErr('');
+                setDashAuthState('locked');
+                addToast('🔒 تم قفل لوحة التحكم بنجاح.');
+            };
+
+            const handleChangeDashboardPassword = async (e) => {
+                e.preventDefault();
+                const p1 = String(dashNewPass || '').trim();
+                const p2 = String(dashNewPassConfirm || '').trim();
+                if (p1.length < 8) {
+                    addToast('⚠️ كلمة المرور الجديدة يجب أن لا تقل عن 8 أحرف.', 'error');
+                    return;
+                }
+                if (p1 !== p2) {
+                    addToast('⚠️ تأكيد كلمة المرور غير مطابق.', 'error');
+                    return;
+                }
+                setSavingId('dash_pwd');
+                try {
+                    const creds = AlOstaCrypto.buildProtectedCredentials(p1, 'platform_dashboard_admin', true);
+                    await db.collection('settings').doc('dashboard_auth').set({
+                        ...creds,
+                        updatedAt: new Date().toISOString()
+                    }, { merge: true });
+                    setDashAuthDoc(prev => ({ ...(prev || {}), ...creds }));
+                    setDashNewPass('');
+                    setDashNewPassConfirm('');
+                    addToast('🔐 تم تحديث كلمة مرور لوحة التحكم بنجاح ✓');
+                } catch (err) {
+                    addToast('⛔ تعذر تحديث كلمة المرور، تحقق من الاتصال.', 'error');
+                } finally {
+                    setSavingId('');
+                }
+            };
+
+            const handleExportPlatformBackup = () => {
+                try {
+                    const stripSecrets = (row) => {
+                        if (!row || typeof row !== 'object') return row;
+                        const copy = { ...row };
+                        delete copy.password;
+                        delete copy.passwordHash;
+                        delete copy.passwordCipher;
+                        delete copy.oneSignalRestKey;
+                        return copy;
+                    };
+                    const payload = {
+                        schema: 'alosta_platform_backup_v1',
+                        version: APP_VERSION,
+                        exportedAt: new Date().toISOString(),
+                        counts: {
+                            admins: admins.length,
+                            workers: workers.length,
+                            stores: stores.length,
+                            announcements: announcements.length
+                        },
+                        appConfig: stripSecrets(appConfig),
+                        admins: admins.map(stripSecrets),
+                        workers: workers.map(stripSecrets),
+                        stores: stores.map(stripSecrets),
+                        announcements: announcements.map(stripSecrets)
+                    };
+                    const jsonStr = JSON.stringify(payload, null, 2);
+                    const fileName = `alosta_backup_${new Date().toISOString().slice(0, 10)}.json`;
+                    const blob = new Blob([jsonStr], { type: 'application/json;charset=utf-8' });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = fileName;
+                    document.body.appendChild(a);
+                    a.click();
+                    document.body.removeChild(a);
+                    setTimeout(() => { try { URL.revokeObjectURL(url); } catch (e) {} }, 2500);
+                    addToast(`💾 تم تصدير النسخة الاحتياطية الآمنة (${fileName}) بدون كلمات سر ✓`);
+                } catch (err) {
+                    addToast('⚠️ تعذر تنزيل ملف النسخة الاحتياطية على هذا الجهاز.', 'error');
+                }
+            };
+
+            // 0) Verify Dashboard Admin Lock State on startup (before loading sensitive collections)
             useEffect(() => {
+                if (portalUrlKey) return;
+                let cancelled = false;
+                (async () => {
+                    try {
+                        const snap = await db.collection('settings').doc('dashboard_auth').get();
+                        if (cancelled) return;
+                        const data = (snap && snap.exists) ? (snap.data() || {}) : null;
+                        if (!data || !data.passwordHash) {
+                            setDashAuthDoc(null);
+                            setDashAuthState('setup');
+                            return;
+                        }
+                        setDashAuthDoc(data);
+                        const curUid = (window.firebase && firebase.auth && firebase.auth().currentUser)
+                            ? firebase.auth().currentUser.uid
+                            : '';
+                        let savedUid = '';
+                        try { savedUid = sessionStorage.getItem('alosta_dash_unlock_uid') || ''; } catch (e) {}
+                        if (curUid && savedUid && curUid === savedUid) {
+                            await registerPlatformAdminUid();
+                            if (!cancelled) setDashAuthState('unlocked');
+                        } else {
+                            setDashAuthState('locked');
+                        }
+                    } catch (e) {
+                        if (!cancelled) setDashAuthState('locked');
+                    }
+                })();
+                return () => { cancelled = true; };
+            }, [portalUrlKey]);
+
+            // 1) Lightweight Always-On Config Listener (1 doc) + Private Push Secrets + Server-Side Count Aggregation
+            useEffect(() => {
+                if (dashAuthState !== 'unlocked') return;
                 refreshCloudCounts();
                 const unsubCfg = db.collection('settings').doc('app_config').onSnapshot(
                     (docSnap) => {
@@ -2908,17 +3170,36 @@
                             };
                             setCloudAppConfig(normalized);
                             if (!appConfigDirtyRef.current) {
-                                setAppConfig((prev) => ({ ...prev, ...normalized }));
+                                setAppConfig((prev) => ({
+                                    ...prev,
+                                    ...normalized,
+                                    oneSignalRestKey: prev.oneSignalRestKey || String(data.oneSignalRestKey || '')
+                                }));
                             }
                         }
                     },
                     () => setSyncHealthy(false)
                 );
-                return () => { try { unsubCfg && unsubCfg(); } catch (e) {} };
-            }, []);
+                const unsubSecrets = db.collection('settings').doc('push_secrets').onSnapshot(
+                    (secSnap) => {
+                        if (secSnap && secSnap.exists) {
+                            const sData = secSnap.data() || {};
+                            if (!appConfigDirtyRef.current && sData.oneSignalRestKey !== undefined) {
+                                setAppConfig((prev) => ({ ...prev, oneSignalRestKey: String(sData.oneSignalRestKey || '') }));
+                            }
+                        }
+                    },
+                    () => {}
+                );
+                return () => {
+                    try { unsubCfg && unsubCfg(); } catch (e) {}
+                    try { unsubSecrets && unsubSecrets(); } catch (e) {}
+                };
+            }, [dashAuthState]);
 
-            // 2) Tab-Scoped & Paginated Listeners (ZERO unbounded full-collection downloads!)
+            // 2) Tab-Scoped & Paginated Listeners (ONLY active after Admin unlocks Dashboard!)
             useEffect(() => {
+                if (dashAuthState !== 'unlocked') return;
                 const unsubs = [];
 
                 if (activeTab === 'stores' || activeTab === 'settings') {
@@ -3002,6 +3283,7 @@
 
                 return () => unsubs.forEach((u) => { try { u && u(); } catch (e) {} });
             }, [
+                dashAuthState,
                 activeTab,
                 productStoreFilter,
                 orderStoreFilter,
@@ -3531,10 +3813,14 @@
                         subscriptionWhatsapp: String(appConfig.subscriptionWhatsapp || '').trim(),
                         instantPushEnabled: appConfig.instantPushEnabled !== false,
                         oneSignalAppId: String(appConfig.oneSignalAppId || '').trim(),
-                        oneSignalRestKey: String(appConfig.oneSignalRestKey || '').trim(),
                         ntfyTopicPrefix: String(appConfig.ntfyTopicPrefix || 'alosta_iq_v32').trim() || 'alosta_iq_v32',
                         updatedAt: new Date().toISOString()
                     };
+
+                    // Scrub any legacy secret REST key from public settings/app_config
+                    if (typeof firebase !== 'undefined' && firebase.firestore && firebase.firestore.FieldValue && firebase.firestore.FieldValue.delete) {
+                        payload.oneSignalRestKey = firebase.firestore.FieldValue.delete();
+                    }
 
                     if (pushMode === 'push') {
                         payload.pushUpdateToken = String(Date.now());
@@ -3547,6 +3833,14 @@
 
                     const cfgRef = db.collection('settings').doc('app_config');
                     await cfgRef.set(payload, { merge: true });
+
+                    // Store private OneSignal REST API Key strictly inside private `settings/push_secrets` (never public!)
+                    const cleanRestKey = String(appConfig.oneSignalRestKey || '').trim();
+                    await db.collection('settings').doc('push_secrets').set({
+                        oneSignalAppId: payload.oneSignalAppId,
+                        oneSignalRestKey: cleanRestKey,
+                        updatedAt: new Date().toISOString()
+                    }, { merge: true });
 
                     // Mandatory server read-back confirmation to prove the exact new URL & version were saved
                     let confirmedData = payload;
@@ -3606,6 +3900,106 @@
                         }}
                         addToast={addToast}
                     />
+                );
+            }
+
+            if (dashAuthState !== 'unlocked') {
+                const isSetup = dashAuthState === 'setup';
+                const isChecking = dashAuthState === 'checking';
+                return (
+                    <div className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-4" dir="rtl">
+                        <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-3xl p-6 shadow-2xl space-y-5">
+                            <div className="text-center space-y-2">
+                                <div className="w-16 h-16 mx-auto rounded-2xl bg-gradient-to-br from-indigo-600 to-fuchsia-600 flex items-center justify-center text-3xl shadow-xl">
+                                    {isSetup ? '🛡️' : '🔐'}
+                                </div>
+                                <h1 className="font-black text-xl text-white">
+                                    {isChecking
+                                        ? 'جاري التحقق من أمان اللوحة...'
+                                        : isSetup
+                                            ? 'تأمين لوحة تحكم الأسطة لأول مرة'
+                                            : 'تسجيل دخول مدير المنصة'}
+                                </h1>
+                                <p className="text-xs font-bold text-slate-400 leading-relaxed">
+                                    {isChecking
+                                        ? 'يرجى الانتظار لحظات للاتصال الآمن بالسحابة...'
+                                        : isSetup
+                                            ? 'اختر كلمة مرور قوية (8 أحرف فأكثر) لحماية لوحة التحكم ومنع أي وصول غير مصرح به.'
+                                            : 'أدخل كلمة مرور مدير المنصة للوصول إلى إدارة المقاولين والعمال والمعارض والإعدادات.'}
+                                </p>
+                            </div>
+
+                            {isChecking ? (
+                                <div className="py-8 flex justify-center">
+                                    <div className="w-10 h-10 border-4 border-indigo-500 border-t-transparent rounded-full animate-spin"></div>
+                                </div>
+                            ) : (
+                                <form onSubmit={isSetup ? handleSetupDashboardPassword : handleUnlockDashboard} className="space-y-3.5">
+                                    {dashAuthErr && (
+                                        <div className="p-3 rounded-2xl bg-rose-950/80 border border-rose-500/40 text-rose-200 text-xs font-black text-center">
+                                            {dashAuthErr}
+                                        </div>
+                                    )}
+                                    <div>
+                                        <label className="text-[11px] font-bold text-slate-400 block mb-1.5">
+                                            {isSetup ? 'كلمة مرور المدير الجديدة (8+ أحرف)' : 'كلمة مرور المدير'}
+                                        </label>
+                                        <input
+                                            type="password"
+                                            dir="ltr"
+                                            autoFocus
+                                            required
+                                            value={dashAuthPass}
+                                            onChange={(e) => { setDashAuthPass(e.target.value); setDashAuthErr(''); }}
+                                            placeholder="••••••••"
+                                            className="w-full p-3.5 rounded-2xl bg-slate-950 border border-slate-700 text-sm font-black text-white text-center outline-none focus:border-indigo-500"
+                                        />
+                                    </div>
+                                    {isSetup && (
+                                        <div>
+                                            <label className="text-[11px] font-bold text-slate-400 block mb-1.5">تأكيد كلمة مرور المدير</label>
+                                            <input
+                                                type="password"
+                                                dir="ltr"
+                                                required
+                                                value={dashAuthConfirm}
+                                                onChange={(e) => { setDashAuthConfirm(e.target.value); setDashAuthErr(''); }}
+                                                placeholder="••••••••"
+                                                className="w-full p-3.5 rounded-2xl bg-slate-950 border border-slate-700 text-sm font-black text-white text-center outline-none focus:border-indigo-500"
+                                            />
+                                        </div>
+                                    )}
+                                    <button
+                                        type="submit"
+                                        disabled={dashAuthBusy}
+                                        className="w-full py-3.5 rounded-2xl bg-gradient-to-l from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 text-white font-black text-sm shadow-lg active:scale-95 transition-all"
+                                    >
+                                        {dashAuthBusy
+                                            ? '⏳ جاري التحقق...'
+                                            : isSetup
+                                                ? '🔐 حفظ كلمة المرور وتأمين اللوحة'
+                                                : '🔓 دخول لوحة التحكم المركزية'}
+                                    </button>
+                                </form>
+                            )}
+
+                            <div className="pt-3 border-t border-slate-800 flex items-center justify-between gap-2">
+                                <button
+                                    type="button"
+                                    onClick={() => setPortalUrlKey('prompt')}
+                                    className="px-3 py-2 rounded-xl bg-amber-500/15 text-amber-300 font-black text-xs border border-amber-500/30"
+                                >
+                                    🏪 بوابة صاحب معرض
+                                </button>
+                                <a
+                                    href="./index.html"
+                                    className="px-3 py-2 rounded-xl bg-slate-800 text-slate-300 font-black text-xs border border-slate-700"
+                                >
+                                    العودة للتطبيق
+                                </a>
+                            </div>
+                        </div>
+                    </div>
                 );
             }
 
@@ -3735,6 +4129,13 @@
                                     className="px-3 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 font-black text-xs border border-amber-500/30"
                                 >
                                     🏪 دخول بوابة معرض
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={handleLockDashboardNow}
+                                    className="px-3 py-2 rounded-xl bg-rose-950/70 hover:bg-rose-900/80 text-rose-200 font-black text-xs border border-rose-500/40"
+                                >
+                                    🔒 قفل اللوحة
                                 </button>
                                 <a
                                     href="./index.html"
@@ -5185,6 +5586,62 @@
                                     </div>
                                 </div>
 
+                                <div className="bg-slate-900 border border-indigo-500/40 rounded-3xl p-5 space-y-3">
+                                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
+                                        <div>
+                                            <h2 className="font-black text-base text-indigo-300">🔐 أمان لوحة التحكم وكلمة مرور المدير</h2>
+                                            <p className="text-[11px] font-bold text-slate-400 mt-0.5">
+                                                مفتاح OneSignal السري معزول في مستند خاص بالمدير فقط (settings/push_secrets) ولا يظهر في الإعدادات العامة.
+                                            </p>
+                                        </div>
+                                        <span className="px-3 py-1 rounded-full bg-emerald-950/80 border border-emerald-500/40 text-emerald-300 text-[11px] font-black">
+                                            🛡️ محمي بـ v3 Hash
+                                        </span>
+                                    </div>
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                        <input
+                                            type="password"
+                                            dir="ltr"
+                                            value={dashNewPass}
+                                            onChange={(e) => setDashNewPass(e.target.value)}
+                                            placeholder="كلمة مرور المدير الجديدة (8+ أحرف)"
+                                            className="w-full p-3 rounded-2xl bg-slate-950 border border-slate-800 text-xs font-black text-white"
+                                        />
+                                        <input
+                                            type="password"
+                                            dir="ltr"
+                                            value={dashNewPassConfirm}
+                                            onChange={(e) => setDashNewPassConfirm(e.target.value)}
+                                            placeholder="تأكيد كلمة المرور الجديدة"
+                                            className="w-full p-3 rounded-2xl bg-slate-950 border border-slate-800 text-xs font-black text-white"
+                                        />
+                                    </div>
+                                    <button
+                                        type="button"
+                                        disabled={savingId === 'dash_pwd'}
+                                        onClick={handleChangeDashboardPassword}
+                                        className="px-4 py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-500 text-white font-black text-xs shadow-lg"
+                                    >
+                                        {savingId === 'dash_pwd' ? '⏳ جاري التحديث...' : '🔑 تحديث كلمة مرور لوحة التحكم'}
+                                    </button>
+                                </div>
+
+                                <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 flex flex-wrap items-center justify-between gap-3">
+                                    <div>
+                                        <h2 className="font-black text-base text-white">💾 النسخ الاحتياطي السريع للمنصة (JSON)</h2>
+                                        <p className="text-[11px] font-bold text-slate-400 mt-1">
+                                            تصدير نسخة احتياطية منظمة للمقاولين والعمال والمعارض والإعلانات والإعدادات (مع إزالة كلمات المرور والمفاتيح السرية تلقائياً).
+                                        </p>
+                                    </div>
+                                    <button
+                                        type="button"
+                                        onClick={handleExportPlatformBackup}
+                                        className="px-4 py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs shadow-lg"
+                                    >
+                                        ⬇️ تصدير نسخة احتياطية آمنة
+                                    </button>
+                                </div>
+
                                 <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 space-y-4">
                                     <h2 className="font-black text-base text-white border-b border-slate-800 pb-3">
                                         💎 نظام الاشتراكات المدفوعة والحدود المجانية والأسعار
@@ -5551,9 +6008,50 @@
             );
         };
 
+        class DashboardErrorBoundary extends React.Component {
+            constructor(props) { super(props); this.state = { hasError: false }; }
+            static getDerivedStateFromError() { return { hasError: true }; }
+            componentDidCatch(err, info) {
+                try { console.error('DashboardErrorBoundary caught:', err, info); } catch (e) {}
+            }
+            render() {
+                if (this.state.hasError) {
+                    return (
+                        <div className="min-h-screen bg-slate-950 text-white flex items-center justify-center p-6 text-center">
+                            <div className="max-w-sm w-full bg-slate-900 border border-slate-800 rounded-3xl p-6 shadow-2xl space-y-4">
+                                <div className="text-4xl">🛡️</div>
+                                <h2 className="font-black text-base text-rose-400">حدث خلل مؤقت في لوحة التحكم</h2>
+                                <p className="text-xs font-bold text-slate-400 leading-relaxed">
+                                    البيانات السحابية محمية بالكامل. اضغط للمتابعة أو إعادة تحميل اللوحة.
+                                </p>
+                                <div className="flex gap-2">
+                                    <button type="button" onClick={() => this.setState({ hasError: false })} className="flex-1 py-3 rounded-2xl bg-emerald-600 text-white font-black text-xs">
+                                        متابعة
+                                    </button>
+                                    <button type="button" onClick={() => window.location.reload()} className="flex-1 py-3 rounded-2xl bg-indigo-600 text-white font-black text-xs">
+                                        إعادة التحميل
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                    );
+                }
+                return this.props.children;
+            }
+        }
+
         const rootElement = document.getElementById('root');
         if (ReactDOM.createRoot) {
-            ReactDOM.createRoot(rootElement).render(<PlatformDashboardApp />);
+            ReactDOM.createRoot(rootElement).render(
+                <DashboardErrorBoundary>
+                    <PlatformDashboardApp />
+                </DashboardErrorBoundary>
+            );
         } else {
-            ReactDOM.render(<PlatformDashboardApp />, rootElement);
+            ReactDOM.render(
+                <DashboardErrorBoundary>
+                    <PlatformDashboardApp />
+                </DashboardErrorBoundary>,
+                rootElement
+            );
         }

@@ -59,16 +59,16 @@ object AlOstaSecurityVault {
         return try {
             val payload = storedValue.removePrefix(ENCRYPTED_PREFIX)
             val parts = payload.split(":", limit = 2)
-            if (parts.size != 2) return storedValue
+            if (parts.size != 2) return ""
             val iv = android.util.Base64.decode(parts[0], android.util.Base64.NO_WRAP)
             val cipherBytes = android.util.Base64.decode(parts[1], android.util.Base64.NO_WRAP)
-            val secretKey = getOrCreateAesKey() ?: return storedValue
+            val secretKey = getOrCreateAesKey() ?: return ""
             val cipher = javax.crypto.Cipher.getInstance(TRANSFORMATION)
             val spec = javax.crypto.spec.GCMParameterSpec(GCM_TAG_BITS, iv)
             cipher.init(javax.crypto.Cipher.DECRYPT_MODE, secretKey, spec)
             String(cipher.doFinal(cipherBytes), Charsets.UTF_8)
         } catch (_: Exception) {
-            "{}"
+            ""
         }
     }
 
@@ -144,13 +144,29 @@ object AlOstaSecurityVault {
         ) {
             return false
         }
+        if (lower.startsWith("intent://")) {
+            val decodedLower = try {
+                java.net.URLDecoder.decode(clean, "UTF-8").lowercase(Locale.ROOT)
+            } catch (_: Exception) {
+                lower
+            }
+            if (decodedLower.contains("javascript:") ||
+                decodedLower.contains("vbscript:") ||
+                decodedLower.contains("file:") ||
+                decodedLower.contains("content:") ||
+                decodedLower.contains("data:") ||
+                decodedLower.contains("component=")
+            ) {
+                return false
+            }
+            return true
+        }
         return lower.startsWith("https://") ||
             lower.startsWith("http://") ||
             lower.startsWith("whatsapp://") ||
             lower.startsWith("tel:") ||
             lower.startsWith("mailto:") ||
             lower.startsWith("geo:") ||
-            lower.startsWith("alosta://") ||
-            lower.startsWith("intent://")
+            lower.startsWith("alosta://")
     }
 }

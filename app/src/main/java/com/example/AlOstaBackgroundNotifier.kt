@@ -470,10 +470,13 @@ object AlOstaBackgroundNotifier {
                     }
                 }
 
-                // 2) Built-in Zero-Key Free Instant Push Relay (ntfy.sh JSON topic wake)
+                // Non-guessable SHA-256 channel token matching JS AlOstaInstantPush.buildSafeTopic()
                 try {
                     val prefix = prefs.getString(KEY_NTFY_TOPIC_PREFIX, "alosta_iq_v32")?.trim().orEmpty().ifBlank { "alosta_iq_v32" }
-                    val safeTopic = "${prefix}_${targetRole.lowercase()}_$cleanId".replace(Regex("[^a-zA-Z0-9_-]"), "")
+                    val rawSeed = "${prefix}::${targetRole.lowercase()}::$cleanId"
+                    val digestBytes = java.security.MessageDigest.getInstance("SHA-256").digest(rawSeed.toByteArray(Charsets.UTF_8))
+                    val hex24 = digestBytes.joinToString("") { "%02x".format(it) }.take(24)
+                    val safeTopic = "alosta_ch_$hex24"
                     val ntfyPayload = JSONObject()
                         .put("topic", safeTopic)
                         .put("title", title)
@@ -499,14 +502,13 @@ object AlOstaBackgroundNotifier {
             val doc = JSONObject(body)
             val fields = doc.optJSONObject("fields") ?: return
 
-            // Sync Free Instant Push API keys from settings/app_config automatically
+            // Sync public Instant Push config only (private REST API keys stay isolated off public config)
             val osAppId = readStringField(fields, "oneSignalAppId")
-            val osRestKey = readStringField(fields, "oneSignalRestKey")
             val ntfyPrefix = readStringField(fields, "ntfyTopicPrefix").ifBlank { "alosta_iq_v32" }
             val instantEnabled = if (fields.has("instantPushEnabled")) readBoolField(fields, "instantPushEnabled") else true
             prefs.edit()
                 .putString(KEY_ONESIGNAL_APP_ID, osAppId)
-                .putString(KEY_ONESIGNAL_REST_KEY, osRestKey)
+                .remove(KEY_ONESIGNAL_REST_KEY)
                 .putString(KEY_NTFY_TOPIC_PREFIX, ntfyPrefix)
                 .putBoolean(KEY_INSTANT_PUSH_ENABLED, instantEnabled)
                 .apply()
