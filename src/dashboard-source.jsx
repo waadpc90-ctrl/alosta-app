@@ -17,7 +17,7 @@
             if (l) l.style.display = 'none';
         })();
 
-        const APP_VERSION = "1.0.35";
+        const APP_VERSION = "1.0.40";
         const { useState, useEffect, useMemo, useRef } = React;
 
         const firebaseConfig = {
@@ -5146,6 +5146,42 @@
                                                 className="w-full p-3 rounded-2xl bg-slate-950 border border-slate-800 text-xs font-mono text-emerald-300"
                                             />
                                         </div>
+                                    </div>
+
+                                    <div className="flex flex-wrap gap-2 pt-2 border-t border-slate-800">
+                                        <button
+                                            type="button"
+                                            disabled={savingId === 'app_config'}
+                                            onClick={(e) => handleSaveAppConfig(e, 'save')}
+                                            className="flex-1 py-3 px-4 rounded-2xl bg-indigo-600 hover:bg-indigo-500 text-white font-black text-xs shadow-lg"
+                                        >
+                                            {savingId === 'app_config' ? '⏳ جاري الحفظ والتعميم...' : '💾 حفظ وتعميم إعدادات التسريع والمفاتيح لجميع الهواتف'}
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                const prefix = String(appConfig.ntfyTopicPrefix || 'alosta_iq_v32').trim() || 'alosta_iq_v32';
+                                                try {
+                                                    if (window.AndroidApp && typeof window.AndroidApp.showNotification === 'function') {
+                                                        window.AndroidApp.showNotification('⚡ اختبار الدفع اللحظي (الداشبورد)', 'محرك الإشعارات السريع يعمل بنجاح من الداشبورد!');
+                                                    } else if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+                                                        new Notification('⚡ اختبار الدفع اللحظي (الداشبورد)', { body: 'محرك الإشعارات السريع يعمل بنجاح من الداشبورد!' });
+                                                    }
+                                                } catch (e) {}
+                                                fetch(`https://ntfy.sh/${prefix}_dashboard_test`, {
+                                                    method: 'POST',
+                                                    headers: { 'Title': 'AlOsta Instant Push Test', 'Priority': 'high' },
+                                                    body: 'Instant push channel verified from Dashboard'
+                                                }).then(() => {
+                                                    addToast('🔔 تم اختبار قناة الدفع اللحظي السريع بنجاح ✓');
+                                                }).catch(() => {
+                                                    addToast('🔔 تم تشغيل اختبار الإشعار المحلي بنجاح ✓');
+                                                });
+                                            }}
+                                            className="py-3 px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs shadow-lg"
+                                        >
+                                            🔔 تجربة الإشعار اللحظي
+                                        </button>
                                     </div>
                                 </div>
 

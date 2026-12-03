@@ -22,9 +22,9 @@ object WorkerStepTracker : SensorEventListener {
     private const val KEY_GLOBAL_TRACKING = "global_active_tracking"
     private const val KEY_GLOBAL_WORKER_ID = "global_active_worker_id"
     private const val KEY_GLOBAL_SHIFT_DATE = "global_active_shift_date"
-    private const val IDLE_THRESHOLD_MS = 10 * 60 * 1000L
-    private const val ACTIVE_WORK_MIN_SECONDS_REQUIRED = 12
-    private const val ACTIVE_WORK_MIN_STEPS_REQUIRED = 10
+    private const val IDLE_THRESHOLD_MS = 14 * 60 * 1000L
+    private const val ACTIVE_WORK_MIN_SECONDS_REQUIRED = 8
+    private const val ACTIVE_WORK_MIN_STEPS_REQUIRED = 8
     private const val MAX_PLAUSIBLE_STEPS_PER_SEC = 3.6
     private const val MAX_SINGLE_GAP_RECOVERY_STEPS = 2500
 
@@ -60,6 +60,8 @@ object WorkerStepTracker : SensorEventListener {
     private var rebaselineNeeded = true
 
     // Timestamps to coordinate hardware sensors vs accelerometer fallback without double counting
+    private var trackingStartedAtMs = 0L
+    private var lastKnownPermissionGranted: Boolean? = null
     private var lastStepCounterEventMs = 0L
     private var lastHardwareStepMs = 0L
     private var lastAccelTimestampMs = 0L
@@ -275,13 +277,13 @@ object WorkerStepTracker : SensorEventListener {
         advanceWorkMinuteState(minuteBucket)
         workMinuteActiveSeconds++
 
-        // Update live motion timestamp once >= 4 distinct active work seconds occur inside a 10s window
-        if (recentMotionWindowStartMs == 0L || (nowMs - recentMotionWindowStartMs) > 10_000L) {
+        // Update live motion timestamp once >= 3 distinct active work seconds occur inside a 15s window
+        if (recentMotionWindowStartMs == 0L || (nowMs - recentMotionWindowStartMs) > 15_000L) {
             recentMotionWindowStartMs = nowMs
             recentMotionActiveSecCount = 1
         } else {
             recentMotionActiveSecCount++
-            if (recentMotionActiveSecCount >= 4) {
+            if (recentMotionActiveSecCount >= 3) {
                 cachedLastMotionAtMs = nowMs
                 recentMotionBuckets.add(minuteBucket)
                 recentMotionWindowStartMs = nowMs
@@ -311,7 +313,8 @@ object WorkerStepTracker : SensorEventListener {
             recentStepBuckets[minuteBucket] = (recentStepBuckets[minuteBucket] ?: 0) + deltaSteps
             advanceWorkMinuteState(minuteBucket)
             workMinuteSteps += deltaSteps
-            if (deltaSteps >= 2) {
+            // Every confirmed step (even single intermittent site steps) proves active movement
+            if (deltaSteps >= 1) {
                 cachedLastMotionAtMs = nowMs
                 recentMotionBuckets.add(minuteBucket)
             }
@@ -498,9 +501,24 @@ object WorkerStepTracker : SensorEventListener {
     fun onPermissionUpdated(context: Context) {
         val ctx = context.applicationContext
         appContext = ctx
+        lastKnownPermissionGranted = hasActivityRecognitionPermission(ctx)
         if (trackingEnabled && activeWorkerId.isNotEmpty()) {
             stop(ctx)
             start(ctx)
+        }
+    }
+
+    @Synchronized
+    fun refreshIfPermissionChanged(context: Context) {
+        val ctx = context.applicationContext
+        val nowGranted = hasActivityRecognitionPermission(ctx)
+        if (lastKnownPermissionGranted != null && lastKnownPermissionGranted != nowGranted) {
+            onPermissionUpdated(ctx)
+        } else {
+            lastKnownPermissionGranted = nowGranted
+            if (trackingEnabled && activeWorkerId.isNotEmpty() && nowGranted && !hasStepCounterSensor && !hasStepDetectorSensor) {
+                onPermissionUpdated(ctx)
+            }
         }
     }
 
@@ -514,6 +532,8 @@ object WorkerStepTracker : SensorEventListener {
         val sensorManager = ctx.getSystemService(Context.SENSOR_SERVICE) as? SensorManager ?: return
 
         val canUseHardwareStep = hasActivityRecognitionPermission(ctx)
+        lastKnownPermissionGranted = canUseHardwareStep
+        trackingStartedAtMs = System.currentTimeMillis()
         val stepCounter = if (canUseHardwareStep) sensorManager.getDefaultSensor(Sensor.TYPE_STEP_COUNTER) else null
         val stepDetector = if (canUseHardwareStep) sensorManager.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR) else null
         val accelerometer = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
@@ -523,14 +543,15 @@ object WorkerStepTracker : SensorEventListener {
         hasStepDetectorSensor = false
 
         try {
-            // Strict single-source pedometer hierarchy prevents StepCounter vs StepDetector double-counting races
+            // Strict single-source pedometer hierarchy prevents StepCounter vs StepDetector double-counting races.
+            // Use 5s hardware FIFO batching so the low-power sensor hub keeps counting reliably when screen is locked.
             if (stepCounter != null) {
-                val ok = sensorManager.registerListener(this, stepCounter, SensorManager.SENSOR_DELAY_UI, 0)
+                val ok = sensorManager.registerListener(this, stepCounter, SensorManager.SENSOR_DELAY_NORMAL, 5_000_000)
                 hasStepCounterSensor = ok
                 anyRegistered = anyRegistered || ok
             }
             if (!hasStepCounterSensor && stepDetector != null) {
-                val ok = sensorManager.registerListener(this, stepDetector, SensorManager.SENSOR_DELAY_UI, 0)
+                val ok = sensorManager.registerListener(this, stepDetector, SensorManager.SENSOR_DELAY_NORMAL, 2_000_000)
                 hasStepDetectorSensor = ok
                 anyRegistered = anyRegistered || ok
             }
@@ -548,6 +569,13 @@ object WorkerStepTracker : SensorEventListener {
         } catch (_: Exception) {
         }
         isRegistered = anyRegistered
+        // Immediately flush hardware step counter so initial baseline locks right away at shift start
+        if (hasStepCounterSensor) {
+            try {
+                sensorManager.flush(this)
+            } catch (_: Exception) {
+            }
+        }
     }
 
     @Synchronized
@@ -608,6 +636,15 @@ object WorkerStepTracker : SensorEventListener {
                         .putLong(baseTimeKey, now)
                         .apply()
                     rebaselineNeeded = false
+                    // If the hardware sensor did not emit at shift start and only woke up later because the worker walked,
+                    // still record confirmed movement so lastMotionAt does not stay stuck at 0.
+                    if (totalSinceBoot > 0f && trackingStartedAtMs > 0L && (now - trackingStartedAtMs) >= 15_000L) {
+                        ensureCacheLoaded(prefs, today, workerId)
+                        cachedLastMotionAtMs = now
+                        cachedLastStepAtMs = now
+                        recentMotionBuckets.add(now / 60_000L)
+                        flushToPrefsIfDue(prefs, today, workerId, now, forceFlush = true)
+                    }
                 } else {
                     val computedDaily = (totalSinceBoot - savedBaseline).roundToInt().coerceAtLeast(0)
                     val delta = computedDaily - existingDaily
@@ -667,9 +704,9 @@ object WorkerStepTracker : SensorEventListener {
                 val dynamicAccel = mag - gravityEstimate
                 val absDyn = abs(dynamicAccel)
 
-                // 1) Stationary craft work motion detection (requires sustained multi-second activity per minute)
-                // Filters out phone drops (> 18 m/s^2) and tiny resting noise (< 0.62 m/s^2)
-                if (absDyn in 0.62f..18.0f) {
+                // 1) Stationary craft work motion detection (pocket-calibrated for real manual work)
+                // Filters out phone drops (> 18 m/s^2) and resting table noise (< 0.42 m/s^2)
+                if (absDyn in 0.42f..18.0f) {
                     val secEpoch = now / 1000L
                     if (secEpoch != currentSecondEpoch) {
                         currentSecondEpoch = secEpoch
@@ -685,45 +722,45 @@ object WorkerStepTracker : SensorEventListener {
                 // 2) Walking-step fallback: ONLY runs when no hardware step sensor exists or has fired recently
                 if (hasStepCounterSensor || hasStepDetectorSensor || (now - lastHardwareStepMs) < 5000L) return
 
-                // Reset walking cadence if paused for > 1.9 seconds
-                if (lastAccelStepTimestampMs > 0L && (now - lastAccelStepTimestampMs) > 1900L) {
+                // Reset walking cadence if paused for > 2.4 seconds (allows short intermittent site walking)
+                if (lastAccelStepTimestampMs > 0L && (now - lastAccelStepTimestampMs) > 2400L) {
                     consecutiveRhythmicSteps = 0
                     isWalkingConfirmed = false
                     awaitingTrough = false
                 }
 
                 if (!awaitingTrough) {
-                    // Realistic walking vertical impulse (rejects gentle hand tilt and extreme vehicle jolts)
-                    if (dynamicAccel in 1.25f..11.5f) {
+                    // Realistic walking vertical impulse (pocket-friendly, rejects gentle tilt and vehicle jolts)
+                    if (dynamicAccel in 1.05f..11.5f) {
                         val sinceLastStep = now - lastAccelStepTimestampMs
-                        if (lastAccelStepTimestampMs == 0L || sinceLastStep >= 300L) {
+                        if (lastAccelStepTimestampMs == 0L || sinceLastStep >= 280L) {
                             awaitingTrough = true
                             lastPeakTimestampMs = now
                         }
                     }
                 } else {
                     val sincePeak = now - lastPeakTimestampMs
-                    // Complete 1 walking wave when followed by a downward swing (<= -0.60 m/s^2) within 130ms..800ms
-                    if (sincePeak in 130L..800L && dynamicAccel <= -0.60f) {
+                    // Complete 1 walking wave when followed by a downward swing (<= -0.50 m/s^2) within 120ms..850ms
+                    if (sincePeak in 120L..850L && dynamicAccel <= -0.50f) {
                         awaitingTrough = false
                         val stepInterval = if (lastAccelStepTimestampMs == 0L) 520L else (now - lastAccelStepTimestampMs)
                         lastAccelStepTimestampMs = now
-                        if (stepInterval in 300L..1800L) {
+                        if (stepInterval in 280L..2200L) {
                             consecutiveRhythmicSteps++
                         } else {
                             consecutiveRhythmicSteps = 1
                             isWalkingConfirmed = false
                         }
-                        // Confirm real walking after 4 consecutive rhythmic steps (rejects phone pickup / table bumps)
-                        if (!isWalkingConfirmed && consecutiveRhythmicSteps >= 4) {
+                        // Confirm real walking after 3 consecutive rhythmic steps (captures short room/scaffold movements)
+                        if (!isWalkingConfirmed && consecutiveRhythmicSteps >= 3) {
                             isWalkingConfirmed = true
                             val current = readLiveSteps(prefs, today, workerId)
-                            recordConfirmedSteps(prefs, today, workerId, current + 4, 4, now)
+                            recordConfirmedSteps(prefs, today, workerId, current + 3, 3, now)
                         } else if (isWalkingConfirmed) {
                             val current = readLiveSteps(prefs, today, workerId)
                             recordConfirmedSteps(prefs, today, workerId, current + 1, 1, now)
                         }
-                    } else if (sincePeak > 800L) {
+                    } else if (sincePeak > 850L) {
                         awaitingTrough = false
                     }
                 }
@@ -771,9 +808,10 @@ object WorkerStepTracker : SensorEventListener {
         val lastStepAt = if (targetWorkerId.isNotEmpty()) {
             if (useCache) cachedLastStepAtMs else prefs.getLong(workerLastStepKey(today, targetWorkerId), 0L).coerceAtLeast(0L)
         } else 0L
-        val lastMotionAt = if (targetWorkerId.isNotEmpty()) {
+        val rawLastMotionAt = if (targetWorkerId.isNotEmpty()) {
             if (useCache) cachedLastMotionAtMs else prefs.getLong(workerLastMotionKey(today, targetWorkerId), 0L).coerceAtLeast(0L)
         } else 0L
+        val lastMotionAt = maxOf(rawLastMotionAt, lastStepAt)
 
         val recentSteps10m = if (useCache) recentStepBuckets.values.sum() else 0
         val recentMotionMin10m = if (useCache) recentMotionBuckets.size else 0

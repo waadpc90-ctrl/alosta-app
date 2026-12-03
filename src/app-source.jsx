@@ -3,7 +3,7 @@
             if (l) l.style.display = 'none';
         })();
 
-        const APP_VERSION = "1.0.35";
+        const APP_VERSION = "1.0.40";
 
         const firebaseConfig = { apiKey: "AIzaSyDpeicW_gpXfqeuur7g08nQ9Nr0DTIkoaM", authDomain: "craftsmanapp-3e46b.firebaseapp.com", projectId: "craftsmanapp-3e46b", storageBucket: "craftsmanapp-3e46b.firebasestorage.app", messagingSenderId: "567712814306", appId: "1:567712814306:web:f27769f9ce59af1a22fabb" };
 
@@ -1584,19 +1584,10 @@
             let seenMsgIds = new Set();
 
             const getEffectiveConfig = () => {
-                let localAppId = '';
-                let localRestKey = '';
-                let localEnabled = true;
-                try {
-                    localAppId = (localStorage.getItem('alosta_os_app_id') || '').trim();
-                    localRestKey = (localStorage.getItem('alosta_os_rest_key') || '').trim();
-                    const enRaw = localStorage.getItem('alosta_instant_push_enabled');
-                    if (enRaw === '0') localEnabled = false;
-                } catch (e) {}
                 return {
-                    enabled: localEnabled && (cloudCfg.instantPushEnabled !== false),
-                    oneSignalAppId: localAppId || String(cloudCfg.oneSignalAppId || '').trim(),
-                    oneSignalRestKey: localRestKey || String(cloudCfg.oneSignalRestKey || '').trim(),
+                    enabled: cloudCfg.instantPushEnabled !== false,
+                    oneSignalAppId: String(cloudCfg.oneSignalAppId || '').trim(),
+                    oneSignalRestKey: String(cloudCfg.oneSignalRestKey || '').trim(),
                     ntfyTopicPrefix: String(cloudCfg.ntfyTopicPrefix || 'alosta_iq_v32').trim() || 'alosta_iq_v32'
                 };
             };
@@ -1611,9 +1602,9 @@
                 cloudCfg = {
                     ...cloudCfg,
                     instantPushEnabled: cfg.instantPushEnabled !== false,
-                    oneSignalAppId: String(cfg.oneSignalAppId || cloudCfg.oneSignalAppId || '').trim(),
-                    oneSignalRestKey: String(cfg.oneSignalRestKey || cloudCfg.oneSignalRestKey || '').trim(),
-                    ntfyTopicPrefix: String(cfg.ntfyTopicPrefix || cloudCfg.ntfyTopicPrefix || 'alosta_iq_v32').trim()
+                    oneSignalAppId: cfg.oneSignalAppId !== undefined ? String(cfg.oneSignalAppId || '').trim() : cloudCfg.oneSignalAppId,
+                    oneSignalRestKey: cfg.oneSignalRestKey !== undefined ? String(cfg.oneSignalRestKey || '').trim() : cloudCfg.oneSignalRestKey,
+                    ntfyTopicPrefix: cfg.ntfyTopicPrefix !== undefined ? (String(cfg.ntfyTopicPrefix || '').trim() || 'alosta_iq_v32') : cloudCfg.ntfyTopicPrefix
                 };
             };
 
@@ -2145,7 +2136,74 @@
             </div>
         );
 
+        // Global LIFO Hierarchical Back-Stack Registry (bridges Android edge-swipe gesture & hardware Back to React SPA)
+        const AlOstaBackStack = (() => {
+            const entries = [];
+            let seq = 0;
+            const register = (id, priority, handler) => {
+                const token = `${id}_${++seq}`;
+                entries.push({ token, priority: Number(priority) || 0, order: seq, handler });
+                return () => {
+                    const idx = entries.findIndex(e => e.token === token);
+                    if (idx !== -1) entries.splice(idx, 1);
+                };
+            };
+            const handleBack = () => {
+                const ordered = [...entries].sort((a, b) => (b.priority - a.priority) || (b.order - a.order));
+                for (let i = 0; i < ordered.length; i++) {
+                    try {
+                        if (ordered[i].handler && ordered[i].handler() === true) {
+                            haptic();
+                            return true;
+                        }
+                    } catch (e) {}
+                }
+                return false;
+            };
+            return { register, handleBack };
+        })();
+
+        if (typeof window !== 'undefined') {
+            window.__alOstaHandleBack = () => AlOstaBackStack.handleBack();
+            if (!window.__alOstaEscBound) {
+                window.__alOstaEscBound = true;
+                window.addEventListener('keydown', (e) => {
+                    if (e.key === 'Escape') {
+                        AlOstaBackStack.handleBack();
+                    }
+                });
+            }
+        }
+
+        // High-Contrast, Unmistakable Prominent Back Button (Arabic RTL & English LTR)
+        const ProminentBackButton = ({ onClick, label, lang = 'ar', variant = 'primary', className = '' }) => {
+            const text = label || (lang === 'ar' ? 'رجوع' : 'Back');
+            const variantCls = variant === 'darkBanner'
+                ? 'alosta-back-btn--banner'
+                : variant === 'danger'
+                    ? 'alosta-back-btn--modal'
+                    : 'alosta-back-btn--primary';
+            return (
+                <button
+                    type="button"
+                    onClick={(e) => { haptic(); if (onClick) onClick(e); }}
+                    aria-label={text}
+                    className={`alosta-back-btn ${variantCls} ${className}`}
+                >
+                    <Icon name={lang === 'ar' ? 'arrow-right' : 'arrow-left'} size={19} />
+                    <span>{text}</span>
+                </button>
+            );
+        };
+
         const ConfirmModal = ({ isOpen, onClose, onConfirm, title, message }) => {
+            useEffect(() => {
+                if (!isOpen) return;
+                return AlOstaBackStack.register('confirm_modal', 120, () => {
+                    if (onClose) onClose();
+                    return true;
+                });
+            }, [isOpen, onClose]);
             if (!isOpen) return null;
             return (
                 <div className="fixed inset-0 z-[600] flex items-center justify-center bg-black/70 p-4" onClick={onClose}>
@@ -2162,18 +2220,33 @@
         };
 
         const Modal = ({ isOpen, onClose, title, zIndexClass = 'z-[500]', children }) => {
+            const ctx = useContext(AppContext);
+            const modalLang = ctx?.lang || 'ar';
+            useEffect(() => {
+                if (!isOpen) return;
+                return AlOstaBackStack.register('sheet_modal', 110, () => {
+                    if (onClose) onClose();
+                    return true;
+                });
+            }, [isOpen, onClose]);
             if (!isOpen) return null;
             return (
                 <div className={`fixed inset-0 ${zIndexClass} flex items-end sm:items-center justify-center bg-black/70`} onClick={onClose}>
                     <div className="modal-scroll-body bg-white dark:bg-slate-800 w-full sm:max-w-md rounded-t-[2.25rem] sm:rounded-[2.25rem] p-5 max-h-[90%] overflow-y-auto pb-8 shadow-2xl border-t border-slate-200/80 dark:border-slate-700" onClick={e => e.stopPropagation()}>
                         <div className="w-12 h-1.5 bg-slate-200 dark:bg-slate-700 rounded-full mx-auto mb-3 sm:hidden"></div>
-                        <div className="flex justify-between items-center mb-4 border-b dark:border-slate-700 pb-3">
-                            <h3 className="font-black text-lg flex items-center gap-2">
-                                <span className="w-2 h-5 rounded-full bg-indigo-600 inline-block"></span>
-                                <span>{title}</span>
+                        <div className="flex justify-between items-center gap-2 mb-4 border-b dark:border-slate-700 pb-3">
+                            <h3 className="font-black text-base sm:text-lg flex items-center gap-2 min-w-0">
+                                <span className="w-2 h-5 rounded-full bg-indigo-600 inline-block shrink-0"></span>
+                                <span className="truncate">{title}</span>
                             </h3>
-                            <button type="button" onClick={() => { haptic(); onClose(); }} className="p-2 bg-slate-100 dark:bg-slate-700 rounded-full active:scale-95 transition-transform">
-                                <Icon name="x" />
+                            <button
+                                type="button"
+                                onClick={() => { haptic(); onClose(); }}
+                                aria-label={modalLang === 'ar' ? 'رجوع' : 'Back'}
+                                className="alosta-back-btn alosta-back-btn--modal"
+                            >
+                                <Icon name={modalLang === 'ar' ? 'arrow-right' : 'arrow-left'} size={16} />
+                                <span>{modalLang === 'ar' ? 'رجوع' : 'Back'}</span>
                             </button>
                         </div>
                         {children}
@@ -4341,11 +4414,6 @@
             const { lang, setLang, theme, setTheme } = useContext(AppContext);
             const [sunlight, setSunlight] = useState(() => localStorage.getItem('app_sunlight_mode') === '1');
             const [openSettings, setOpenSettings] = useState(false);
-            const [showPushKeyPanel, setShowPushKeyPanel] = useState(false);
-            const [osAppId, setOsAppId] = useState(() => localStorage.getItem('alosta_os_app_id') || '');
-            const [osRestKey, setOsRestKey] = useState(() => localStorage.getItem('alosta_os_rest_key') || '');
-            const [instantPushOn, setInstantPushOn] = useState(() => localStorage.getItem('alosta_instant_push_enabled') !== '0');
-            const [pushSavedMsg, setPushSavedMsg] = useState('');
             const [updateStatus, setUpdateStatus] = useState(() => (
                 window.__ALOSTA_UPDATE_STATUS || { available: false, serverVer: APP_VERSION, currentVer: APP_VERSION }
             ));
@@ -4366,6 +4434,14 @@
                     setUpdateStatus({ ...window.__ALOSTA_UPDATE_STATUS });
                 }
                 return () => window.removeEventListener('alosta-update-status-changed', onStatus);
+            }, [openSettings]);
+
+            useEffect(() => {
+                if (!openSettings) return;
+                return AlOstaBackStack.register('settings_modal', 105, () => {
+                    setOpenSettings(false);
+                    return true;
+                });
             }, [openSettings]);
 
             return (
@@ -4389,17 +4465,18 @@
                                 style={{ direction: lang === 'ar' ? 'rtl' : 'ltr' }}
                                 onClick={e => e.stopPropagation()}
                             >
-                                <div className="flex items-center justify-between pb-2.5 border-b border-slate-100 dark:border-slate-700">
+                                <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-100 dark:border-slate-700">
                                     <h3 className="font-black text-base text-slate-800 dark:text-white flex items-center gap-2">
                                         <Icon name="settings" size={18} className="text-indigo-600 dark:text-indigo-400" />
                                         <span>{lang === 'ar' ? 'إعدادات التطبيق' : 'App Settings'}</span>
                                     </h3>
                                     <button
                                         type="button"
-                                        onClick={() => setOpenSettings(false)}
-                                        className="p-1.5 rounded-xl bg-slate-100 dark:bg-slate-700 text-slate-500 dark:text-slate-300 active:scale-95"
+                                        onClick={() => { haptic(); setOpenSettings(false); }}
+                                        className="alosta-back-btn alosta-back-btn--modal"
                                     >
-                                        <Icon name="x" size={16} />
+                                        <Icon name={lang === 'ar' ? 'arrow-right' : 'arrow-left'} size={15} />
+                                        <span>{lang === 'ar' ? 'رجوع' : 'Back'}</span>
                                     </button>
                                 </div>
 
@@ -4478,112 +4555,6 @@
                                         {lang === 'ar' ? 'العربية' : 'English'}
                                     </span>
                                 </button>
-
-                                {/* 3.5 Free Instant Push Accelerator & Optional OneSignal API Keys */}
-                                <div className="rounded-2xl border border-amber-300/70 dark:border-amber-700/60 bg-amber-50/60 dark:bg-amber-950/25 p-3 space-y-2">
-                                    <div className="flex items-center justify-between gap-2">
-                                        <button
-                                            type="button"
-                                            onClick={() => { haptic(); setShowPushKeyPanel(v => !v); }}
-                                            className="flex items-center gap-2 text-right flex-1"
-                                        >
-                                            <div className="w-8 h-8 rounded-xl bg-amber-500 text-white flex items-center justify-center shrink-0">
-                                                <Icon name="zap" size={16} />
-                                            </div>
-                                            <div className="min-w-0 flex-1">
-                                                <span className="font-black text-[11px] text-slate-800 dark:text-amber-200 block">
-                                                    {lang === 'ar' ? '⚡ تسريع الإشعارات والدفع اللحظي المجاني' : '⚡ Free Instant Push Accelerator'}
-                                                </span>
-                                                <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 block">
-                                                    {instantPushOn
-                                                        ? (lang === 'ar' ? 'مفعّل مجاناً (فحص كل 8-25 ثانية + قناة لحظية)' : 'Active Free (8-25s Turbo + Instant Relay)')
-                                                        : (lang === 'ar' ? 'موقوف مؤقتاً' : 'Paused')}
-                                                </span>
-                                            </div>
-                                        </button>
-                                        <button
-                                            type="button"
-                                            onClick={() => {
-                                                haptic();
-                                                const next = !instantPushOn;
-                                                setInstantPushOn(next);
-                                                try { localStorage.setItem('alosta_instant_push_enabled', next ? '1' : '0'); } catch (e) {}
-                                            }}
-                                            className={`px-2.5 py-1 rounded-lg text-[10px] font-black ${instantPushOn ? 'bg-emerald-600 text-white' : 'bg-slate-200 dark:bg-slate-700 text-slate-500'}`}
-                                        >
-                                            {instantPushOn ? (lang === 'ar' ? 'مفعّل ✓' : 'ON') : (lang === 'ar' ? 'إيقاف' : 'OFF')}
-                                        </button>
-                                    </div>
-                                    <div className="flex items-center justify-between gap-1.5 pt-1">
-                                        <button
-                                            type="button"
-                                            onClick={() => { haptic(); setShowPushKeyPanel(v => !v); }}
-                                            className="text-[10px] font-black text-indigo-600 dark:text-indigo-300 underline"
-                                        >
-                                            {showPushKeyPanel
-                                                ? (lang === 'ar' ? 'إخفاء مفاتيح API الإضافية ▲' : 'Hide Extra API Keys ▲')
-                                                : (lang === 'ar' ? '🔑 إضافة مفتاح OneSignal API مجاني (اختياري) ▼' : '🔑 Add Free OneSignal API Key (Optional) ▼')}
-                                        </button>
-                                    </div>
-                                    {showPushKeyPanel && (
-                                        <div className="pt-2 border-t border-amber-200/70 dark:border-amber-800/50 space-y-2">
-                                            <p className="text-[10px] font-bold text-slate-600 dark:text-slate-300 leading-relaxed">
-                                                {lang === 'ar'
-                                                    ? 'المحرك اللحظي المجاني يعمل تلقائياً بدون مفاتيح. وإذا رغبت بإضافة مفاتيح OneSignal المجانية لتسريع إضافي، أدخلها هنا أو من الداشبورد:'
-                                                    : 'Built-in free push works automatically. Optionally add free OneSignal keys below:'}
-                                            </p>
-                                            <input
-                                                type="text"
-                                                dir="ltr"
-                                                value={osAppId}
-                                                onChange={e => setOsAppId(e.target.value)}
-                                                placeholder="OneSignal App ID (e.g. xxxxxxxx-xxxx-...)"
-                                                className="w-full p-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-mono text-slate-800 dark:text-slate-100"
-                                            />
-                                            <input
-                                                type="password"
-                                                dir="ltr"
-                                                value={osRestKey}
-                                                onChange={e => setOsRestKey(e.target.value)}
-                                                placeholder="OneSignal REST API Key"
-                                                className="w-full p-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-mono text-slate-800 dark:text-slate-100"
-                                            />
-                                            <div className="flex gap-1.5">
-                                                <button
-                                                    type="button"
-                                                    onClick={() => {
-                                                        haptic();
-                                                        try {
-                                                            localStorage.setItem('alosta_os_app_id', osAppId.trim());
-                                                            localStorage.setItem('alosta_os_rest_key', osRestKey.trim());
-                                                            setPushSavedMsg(lang === 'ar' ? '✓ تم حفظ المفاتيح وتفعيل الدفع الفوري' : '✓ Keys Saved');
-                                                            setTimeout(() => setPushSavedMsg(''), 3000);
-                                                        } catch (e) {}
-                                                    }}
-                                                    className="flex-1 py-2 px-3 rounded-xl bg-indigo-600 text-white font-black text-[11px]"
-                                                >
-                                                    {lang === 'ar' ? '💾 حفظ المفاتيح' : '💾 Save Keys'}
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    onClick={() => {
-                                                        haptic();
-                                                        triggerNativeNotification(
-                                                            lang === 'ar' ? '⚡ اختبار الإشعار اللحظي السريع' : '⚡ Instant Push Test',
-                                                            lang === 'ar' ? 'محرك الإشعارات السريع في تطبيق الأسطة يعمل بنجاح!' : 'Instant push engine is working!'
-                                                        );
-                                                    }}
-                                                    className="py-2 px-3 rounded-xl bg-emerald-600 text-white font-black text-[11px]"
-                                                >
-                                                    {lang === 'ar' ? '🔔 تجربة' : '🔔 Test'}
-                                                </button>
-                                            </div>
-                                            {pushSavedMsg ? (
-                                                <p className="text-[10px] font-black text-emerald-600 dark:text-emerald-400 text-center">{pushSavedMsg}</p>
-                                            ) : null}
-                                        </div>
-                                    )}
-                                </div>
 
                                 {/* 4. Logout Button (When logged in) */}
                                 {onLogout && (
@@ -4962,6 +4933,7 @@
             const showToast = addToast;
             const { tr, lang } = useContext(AppContext);
             const [view, setView] = useState('project');
+            const viewHistoryRef = useRef([]);
             const [pageAnim, setPageAnim] = useState('page-stage-zoom');
             const [animKey, setAnimKey] = useState(0);
             const mainScrollRef = useRef(null);
@@ -5036,6 +5008,9 @@
             const [prodSortMode, setProdSortMode] = useState('default'); // 'default' | 'price_asc' | 'price_desc'
             const [storeRefreshing, setStoreRefreshing] = useState(false);
             const [storeSearch, setStoreSearch] = useState('');
+            const [storeDirSearch, setStoreDirSearch] = useState('');
+            const [showLocationBar, setShowLocationBar] = useState(false);
+            const [openedShowroomId, setOpenedShowroomId] = useState('');
             const [prodCatFilter, setProdCatFilter] = useState('all');
             const [prodStoreFilter, setProdStoreFilter] = useState('');
             const [ecomCart, setEcomCart] = useState([]);
@@ -5117,24 +5092,54 @@
                 return false;
             };
 
-            const navigateView = (nextView) => {
+            const navigateView = (nextView, options = {}) => {
+                const { pushHistory = true } = options;
                 if (nextView === view) {
                     if (nextView === 'project' && selectedProject) {
                         setPageAnim('page-stage-zoom');
                         setAnimKey(k => k + 1);
                         setSelectedProject(null);
+                    } else if (nextView === 'stores' && openedShowroomId) {
+                        setPageAnim('page-stage-zoom');
+                        setAnimKey(k => k + 1);
+                        setOpenedShowroomId('');
                     }
                     return;
+                }
+                if (pushHistory) {
+                    const stack = viewHistoryRef.current;
+                    if (nextView === 'project') {
+                        viewHistoryRef.current = [];
+                    } else if (stack[stack.length - 1] !== view) {
+                        stack.push(view);
+                        if (stack.length > 12) stack.shift();
+                    }
                 }
                 const curIdx = NAV_ORDER.indexOf(view);
                 const nextIdx = NAV_ORDER.indexOf(nextView);
                 const isForward = nextIdx > curIdx;
                 setPageAnim(isForward ? 'page-stage-next' : 'page-stage-prev');
                 setAnimKey(k => k + 1);
+                if (nextView === 'stores') {
+                    setOpenedShowroomId('');
+                    setShowLocationBar(false);
+                }
                 setView(nextView);
                 if (mainScrollRef.current) {
                     try { mainScrollRef.current.scrollTo({ top: 0, behavior: 'smooth' }); } catch (e) { mainScrollRef.current.scrollTop = 0; }
                 }
+            };
+
+            const goBackOneStep = () => {
+                let prevView = null;
+                while (viewHistoryRef.current.length > 0) {
+                    const candidate = viewHistoryRef.current.pop();
+                    if (candidate && candidate !== view) {
+                        prevView = candidate;
+                        break;
+                    }
+                }
+                navigateView(prevView || 'project', { pushHistory: false });
             };
 
             const openProjectDetail = (proj) => {
@@ -5393,8 +5398,8 @@
             const fetchCrewTelemetryOnce = async (forceRefresh = false, wakeWorkers = false) => {
                 if (!db || !adminId) return;
                 const nowMs = Date.now();
-                // 3-minute smart cache TTL minimizes reads on tab switches (manual Sync / Live Radar bypasses immediately)
-                if (!forceRefresh && (nowMs - telemetryLastFetchRef.current) < 180000) return;
+                // 90-second smart cache TTL balances fresh live status with minimal reads on tab switches
+                if (!forceRefresh && (nowMs - telemetryLastFetchRef.current) < 90000) return;
                 telemetryLastFetchRef.current = nowMs;
                 setTelemetrySyncing(true);
                 try {
@@ -5943,8 +5948,17 @@
 
             const selectedShowroom = useMemo(() => {
                 if (sortedStoresWithDist.length === 0) return null;
+                if (openedShowroomId) {
+                    const opened = sortedStoresWithDist.find(s => s.id === openedShowroomId);
+                    if (opened) return opened;
+                }
                 return sortedStoresWithDist.find(s => s.id === prodStoreFilter) || sortedStoresWithDist[0] || null;
-            }, [sortedStoresWithDist, prodStoreFilter]);
+            }, [sortedStoresWithDist, prodStoreFilter, openedShowroomId]);
+
+            const openedShowroom = useMemo(() => {
+                if (!openedShowroomId) return null;
+                return sortedStoresWithDist.find(s => s.id === openedShowroomId) || null;
+            }, [openedShowroomId, sortedStoresWithDist]);
 
             useEffect(() => {
                 if (prodCatFilter === 'all') return;
@@ -5963,7 +5977,7 @@
 
             // Enforce single-showroom selection: switching showrooms when cart has items requires clearing cart
             const selectShowroom = (st) => {
-                if (!st || !st.id) return;
+                if (!st || !st.id) return false;
                 haptic();
                 const cartStoreId = ecomCart[0]?.storeId;
                 if (ecomCart.length > 0 && cartStoreId && cartStoreId !== st.id) {
@@ -5973,12 +5987,37 @@
                             ? `⚠️ تنبيه: سلة المشتريات تحتوي حالياً على مواد من "${currentCartStore?.name || 'معرض آخر'}".\nلا يمكن خلط منتجات أكثر من معرض في طلبية واحدة.\n\nهل تريد إفراغ السلة الحالية والانتقال إلى "${st.name}"؟`
                             : `Your cart has items from "${currentCartStore?.name || 'another store'}". Clear cart and switch to "${st.name}"?`
                     );
-                    if (!confirmSwitch) return;
+                    if (!confirmSwitch) return false;
                     setEcomCart([]);
                 }
                 setProdStoreFilter(st.id);
                 setProdCatFilter('all');
                 setActiveOrderStore(st);
+                return true;
+            };
+
+            const openShowroomDetail = (st) => {
+                if (!selectShowroom(st)) return;
+                setPageAnim('page-stage-zoom');
+                setAnimKey(k => k + 1);
+                setOpenedShowroomId(st.id);
+                setStoreSearch('');
+                setProdCatFilter('all');
+                setStoreProdLimit(24);
+                setShowLocationBar(false);
+                if (mainScrollRef.current) {
+                    try { mainScrollRef.current.scrollTo({ top: 0, behavior: 'smooth' }); } catch (e) { mainScrollRef.current.scrollTop = 0; }
+                }
+            };
+
+            const closeShowroomDetail = () => {
+                haptic();
+                setPageAnim('page-stage-zoom');
+                setAnimKey(k => k + 1);
+                setOpenedShowroomId('');
+                if (mainScrollRef.current) {
+                    try { mainScrollRef.current.scrollTo({ top: 0, behavior: 'smooth' }); } catch (e) { mainScrollRef.current.scrollTop = 0; }
+                }
             };
 
             const [paintPickerState, setPaintPickerState] = useState({
@@ -7634,14 +7673,131 @@
                 badge: tr('contractor')
             };
 
+            // Register hierarchical back handler for Android edge-swipe gesture & hardware Back button
+            const adminBackStateRef = useRef({});
+            adminBackStateRef.current = {
+                confirmOpen: Boolean(confirmData?.isOpen),
+                speedDialOpen: Boolean(speedDialOpen),
+                upgradeOpen: Boolean(upgradeModal?.open),
+                storeRatingOpen: Boolean(storeRatingModal?.open),
+                paintPickerOpen: Boolean(paintPickerState?.open),
+                storeQrOpen: Boolean(storeQrModal),
+                settleOpen: Boolean(settleExpenseTarget),
+                anyModalOpen: Object.values(modals || {}).some(Boolean),
+                showLocationBar: Boolean(showLocationBar),
+                view,
+                openedShowroomId,
+                storeSubTab,
+                selectedProject,
+                closeShowroomDetail,
+                closeProjectDetail,
+                goBackOneStep
+            };
+
+            useEffect(() => {
+                return AlOstaBackStack.register('admin_app_nav', 80, () => {
+                    const st = adminBackStateRef.current;
+                    if (st.confirmOpen) {
+                        setConfirmData({});
+                        return true;
+                    }
+                    if (st.speedDialOpen) {
+                        setSpeedDialOpen(false);
+                        return true;
+                    }
+                    if (st.upgradeOpen) {
+                        setUpgradeModal(prev => ({ ...prev, open: false }));
+                        return true;
+                    }
+                    if (st.storeRatingOpen) {
+                        setStoreRatingModal(prev => ({ ...prev, open: false }));
+                        return true;
+                    }
+                    if (st.paintPickerOpen) {
+                        setPaintPickerState(prev => ({ ...prev, open: false }));
+                        return true;
+                    }
+                    if (st.storeQrOpen) {
+                        setStoreQrModal(null);
+                        return true;
+                    }
+                    if (st.settleOpen) {
+                        setSettleExpenseTarget(null);
+                        setModals({});
+                        return true;
+                    }
+                    if (st.anyModalOpen) {
+                        setModals({});
+                        return true;
+                    }
+                    if (st.showLocationBar) {
+                        setShowLocationBar(false);
+                        return true;
+                    }
+                    if (st.view === 'stores' && st.openedShowroomId) {
+                        st.closeShowroomDetail();
+                        return true;
+                    }
+                    if (st.view === 'stores' && st.storeSubTab === 'orders') {
+                        setStoreSubTab('catalog');
+                        return true;
+                    }
+                    if (st.selectedProject) {
+                        st.closeProjectDetail();
+                        return true;
+                    }
+                    if (st.view !== 'project') {
+                        st.goBackOneStep();
+                        return true;
+                    }
+                    return false;
+                });
+            }, []);
+
+            const openedShowroomHeaderObj = (view === 'stores' && openedShowroomId)
+                ? (data.stores || []).find(s => s.id === openedShowroomId)
+                : null;
+            const headerBackConfig = selectedProject
+                ? {
+                    onClick: closeProjectDetail,
+                    label: lang === 'ar' ? 'رجوع' : 'Back',
+                    title: selectedProject.title,
+                    subtitle: lang === 'ar' ? '🏗️ لوحة تحكم موقع العمل' : '🏗️ Work Site Dashboard'
+                }
+                : (view === 'stores' && openedShowroomId)
+                    ? {
+                        onClick: closeShowroomDetail,
+                        label: lang === 'ar' ? 'رجوع' : 'Back',
+                        title: openedShowroomHeaderObj?.name || (lang === 'ar' ? 'داخل المعرض' : 'Showroom'),
+                        subtitle: lang === 'ar' ? '🏪 داخل المعرض — تصفح المنتجات' : '🏪 Inside Showroom'
+                    }
+                    : (view === 'stores' && storeSubTab === 'orders')
+                        ? {
+                            onClick: () => { haptic(); setStoreSubTab('catalog'); },
+                            label: lang === 'ar' ? 'رجوع' : 'Back',
+                            title: lang === 'ar' ? 'سجل الطلبيات' : 'Orders Log',
+                            subtitle: lang === 'ar' ? '📦 طلبات ومواد المتجر' : '📦 Store Orders'
+                        }
+                        : view !== 'project'
+                            ? {
+                                onClick: goBackOneStep,
+                                label: lang === 'ar' ? 'رجوع' : 'Back',
+                                title: adminId,
+                                subtitle: activeViewTheme.badge
+                            }
+                            : null;
+
             return (
                 <div data-view={view} className="app-height app-surface-bg text-slate-800 dark:text-slate-100 overflow-hidden relative">
-                    <header className="glass px-4 py-2.5 flex justify-between items-center shadow-xs no-print z-40 shrink-0 sticky top-0">
+                    <header className="glass px-3 py-2.5 flex justify-between items-center gap-2 shadow-xs no-print z-40 shrink-0 sticky top-0">
                         <div className="flex items-center gap-2.5 min-w-0">
-                            {selectedProject ? (
-                                <button onClick={closeProjectDetail} className="p-2 bg-indigo-50 dark:bg-slate-800 text-indigo-600 dark:text-indigo-300 border border-indigo-200/70 dark:border-slate-700 rounded-xl btn-press">
-                                    <Icon name={lang === 'ar' ? 'arrow-right' : 'arrow-left'} />
-                                </button>
+                            {headerBackConfig ? (
+                                <ProminentBackButton
+                                    onClick={headerBackConfig.onClick}
+                                    label={headerBackConfig.label}
+                                    lang={lang}
+                                    variant="primary"
+                                />
                             ) : (
                                 <div className="w-9 h-9 rounded-2xl bg-gradient-to-br from-indigo-600 via-indigo-600 to-violet-600 text-white flex items-center justify-center shadow-md shadow-indigo-600/25 shrink-0">
                                     <Icon name="hard-hat" size={17} />
@@ -7650,7 +7806,7 @@
                             <div className="min-w-0">
                                 <div className="flex items-center gap-1.5">
                                     <h1 className="font-black text-sm text-slate-800 dark:text-slate-100 truncate max-w-[165px] leading-tight">
-                                        {selectedProject ? selectedProject.title : adminId}
+                                        {headerBackConfig ? headerBackConfig.title : adminId}
                                     </h1>
                                     <span
                                         className={`w-2 h-2 rounded-full shrink-0 ${
@@ -7671,7 +7827,7 @@
                                             ⏳ {syncStatusInfo.pendingCount}
                                         </span>
                                     )}
-                                    {!selectedProject && isContractorPro && (
+                                    {!selectedProject && !openedShowroomId && isContractorPro && (
                                         <button
                                             type="button"
                                             onClick={() => {
@@ -7686,7 +7842,7 @@
                                             <span>PRO {adminProfile?.subscriptionPlanLabel ? `• ${adminProfile.subscriptionPlanLabel}` : ''}</span>
                                         </button>
                                     )}
-                                    {!selectedProject && !isContractorPro && isMonetizationActive && (
+                                    {!selectedProject && !openedShowroomId && !isContractorPro && isMonetizationActive && (
                                         <button
                                             type="button"
                                             onClick={() => {
@@ -7706,7 +7862,7 @@
                                     )}
                                 </div>
                                 <p className="text-[10px] text-indigo-600 dark:text-indigo-400 font-extrabold leading-none mt-0.5 truncate">
-                                    {selectedProject ? (lang === 'ar' ? '🏗️ لوحة تحكم موقع العمل' : '🏗️ Work Site Dashboard') : activeViewTheme.badge}
+                                    {headerBackConfig ? headerBackConfig.subtitle : activeViewTheme.badge}
                                 </p>
                             </div>
                         </div>
@@ -7905,18 +8061,35 @@
                         <div key={`${view}-${selectedProject?.id || 'list'}-${animKey}`} className={`${pageAnim} space-y-4`}>
                         {view === 'project' && (
                             <>
-                                <MainStatsCard
-                                    selectedProject={selectedProject}
-                                    focusedProj={focusedProj}
-                                    stats={stats}
-                                    quickCounts={quickCounts}
-                                    onEdit={() => {
-                                        setLocStr(selectedProject.location?.raw || (selectedProject.location ? `${selectedProject.location.lat}, ${selectedProject.location.lng}` : ''));
-                                        setLocData(extractCoords(selectedProject.location) || null);
-                                        setProjRadius(selectedProject.radius || 150);
-                                        setModals({ edit: true });
-                                    }}
-                                />
+                                {selectedProject ? (
+                                    <MainStatsCard
+                                        selectedProject={selectedProject}
+                                        focusedProj={null}
+                                        stats={stats}
+                                        quickCounts={quickCounts}
+                                        onEdit={() => {
+                                            setLocStr(selectedProject.location?.raw || (selectedProject.location ? `${selectedProject.location.lat}, ${selectedProject.location.lng}` : ''));
+                                            setLocData(extractCoords(selectedProject.location) || null);
+                                            setProjRadius(selectedProject.radius || 150);
+                                            setModals({ edit: true });
+                                        }}
+                                    />
+                                ) : (
+                                    <div className="grid grid-cols-3 gap-2 no-print">
+                                        <div className="bg-white/95 dark:bg-slate-800/95 border border-slate-200/80 dark:border-slate-700 rounded-2xl px-3 py-2.5 text-center shadow-xs">
+                                            <p className="text-[10px] font-bold text-slate-500 dark:text-slate-400">{tr('projectsCount')}</p>
+                                            <p className="text-base font-black text-indigo-600 dark:text-indigo-400">{quickCounts.projects}</p>
+                                        </div>
+                                        <div className="bg-white/95 dark:bg-slate-800/95 border border-slate-200/80 dark:border-slate-700 rounded-2xl px-3 py-2.5 text-center shadow-xs">
+                                            <p className="text-[10px] font-bold text-slate-500 dark:text-slate-400">{tr('workersCount')}</p>
+                                            <p className="text-base font-black text-slate-800 dark:text-white">{quickCounts.workers}</p>
+                                        </div>
+                                        <div className="bg-white/95 dark:bg-slate-800/95 border border-slate-200/80 dark:border-slate-700 rounded-2xl px-3 py-2.5 text-center shadow-xs">
+                                            <p className="text-[10px] font-bold text-slate-500 dark:text-slate-400">{tr('presentToday')}</p>
+                                            <p className="text-base font-black text-emerald-600 dark:text-emerald-400">{quickCounts.presentToday}</p>
+                                        </div>
+                                    </div>
+                                )}
 
                                 {!selectedProject ? (
                                     <div className="space-y-3">
@@ -7944,7 +8117,7 @@
                                         ) : (
                                             <div className="grid grid-cols-1 gap-3">
                                                 {data.projects.filter(p => (p.title || '').includes(search)).map(p => (
-                                                    <div key={p.id} onClick={() => setFocusedProj(focusedProj?.id === p.id ? null : p)} className={`bg-white/95 dark:bg-slate-800/95 p-3.5 rounded-2xl border dark:border-slate-700 shadow-xs flex justify-between items-center btn-press transition-all ${focusedProj?.id === p.id ? 'border-indigo-500 ring-2 ring-indigo-500/20' : 'border-slate-200/80'}`}>
+                                                    <div key={p.id} onClick={() => openProjectDetail(p)} className="bg-white/95 dark:bg-slate-800/95 p-3.5 rounded-2xl border border-slate-200/80 dark:border-slate-700 shadow-xs flex justify-between items-center btn-press transition-all cursor-pointer">
                                                         <div className="flex items-center gap-3">
                                                             <div className="w-12 h-12 bg-gradient-to-br from-indigo-50 to-violet-100 dark:from-indigo-900/60 dark:to-violet-900/40 text-indigo-600 dark:text-indigo-300 rounded-2xl flex items-center justify-center font-black text-xl shadow-inner border border-indigo-200/50 dark:border-indigo-800/50">
                                                                 {(p.title || 'م')[0]}
@@ -8294,843 +8467,849 @@
                         )}
 
                         {view === 'stores' && (
-                            <div className="space-y-3 animate-enter pb-16">
-                                {/* Compact Professional Store Header + Refresh Button + Sub-Tabs */}
-                                <div className="bg-gradient-to-l from-slate-900 via-indigo-950 to-slate-900 p-4 rounded-3xl shadow-lg text-white border border-indigo-500/25 space-y-3">
-                                    <div className="flex items-center justify-between gap-2">
-                                        <div className="flex items-center gap-2.5 min-w-0">
-                                            <div className="w-10 h-10 rounded-2xl bg-amber-400/15 border border-amber-400/30 flex items-center justify-center text-amber-400 shrink-0">
-                                                <Icon name="shopping-bag" size={20} />
-                                            </div>
-                                            <div className="min-w-0">
-                                                <h2 className="text-sm sm:text-base font-black truncate">
-                                                    {lang === 'ar' ? 'متجر المعارض والمواد المعتمدة' : 'Verified Materials Store'}
-                                                </h2>
-                                                <p className="text-[10px] text-indigo-200 font-bold truncate">
-                                                    {lang === 'ar'
-                                                        ? `اختر معرضاً واحداً (${sortedStoresWithDist.length} معرض) وتصفح منتجاته وأسعاره مباشرة`
-                                                        : `Select one showroom (${sortedStoresWithDist.length}) & browse its products`}
-                                                </p>
-                                            </div>
-                                        </div>
+                            <div className={`space-y-3 animate-enter ${ecomCart.length > 0 ? 'pb-36' : 'pb-16'}`}>
+                                {/* LEVEL 1: SHOWROOMS DIRECTORY & MY ORDERS */}
+                                {!openedShowroom && (
+                                    <div className="space-y-3">
+                                        {/* Clean Store Header + 2-Tab Switcher */}
+                                        <div className="bg-gradient-to-l from-slate-900 via-indigo-950 to-slate-900 p-3.5 rounded-3xl shadow-lg text-white border border-indigo-500/25 space-y-2.5">
+                                            <div className="flex items-center justify-between gap-2">
+                                                <div className="flex items-center gap-2.5 min-w-0">
+                                                    <div className="w-9 h-9 rounded-2xl bg-amber-400/15 border border-amber-400/30 flex items-center justify-center text-amber-400 shrink-0">
+                                                        <Icon name="store" size={18} />
+                                                    </div>
+                                                    <div className="min-w-0">
+                                                        <h2 className="text-sm sm:text-base font-black truncate">
+                                                            {lang === 'ar' ? 'المتجر والمعارض المعتمدة' : 'Verified Materials Store'}
+                                                        </h2>
+                                                        <p className="text-[10px] text-indigo-200 font-bold truncate">
+                                                            {lang === 'ar'
+                                                                ? 'اضغط على أي معرض للدخول وتصفح منتجاته وأسعاره'
+                                                                : 'Tap any showroom to browse its products & prices'}
+                                                        </p>
+                                                    </div>
+                                                </div>
 
-                                        <div className="flex items-center gap-1.5 shrink-0">
-                                            <button
-                                                type="button"
-                                                onClick={refreshStoresAndProducts}
-                                                disabled={storeRefreshing}
-                                                className="px-3 py-2 rounded-2xl bg-white/10 hover:bg-white/20 border border-white/15 text-white text-[11px] font-black flex items-center gap-1.5 active:scale-95 transition-all disabled:opacity-50"
-                                                title="تحديث قائمة المعارض والمنتجات"
-                                            >
-                                                <Icon name="refresh-cw" size={14} className={storeRefreshing ? 'animate-spin text-amber-300' : 'text-emerald-300'} />
-                                                <span>{storeRefreshing ? (lang === 'ar' ? 'جاري التحديث...' : 'Syncing...') : (lang === 'ar' ? 'تحديث' : 'Refresh')}</span>
-                                            </button>
-
-                                            {selectedShowroom && (
                                                 <button
                                                     type="button"
-                                                    onClick={() => openStoreOrderModal(selectedShowroom)}
-                                                    className="px-3 py-2 rounded-2xl bg-amber-400 text-slate-950 text-[11px] font-black flex items-center gap-1 shadow-md active:scale-95"
+                                                    onClick={refreshStoresAndProducts}
+                                                    disabled={storeRefreshing}
+                                                    className="px-3 py-2 rounded-2xl bg-white/10 hover:bg-white/20 border border-white/15 text-white text-[11px] font-black flex items-center gap-1.5 active:scale-95 transition-all disabled:opacity-50 shrink-0"
+                                                    title="تحديث المعارض"
                                                 >
-                                                    <Icon name="clipboard-list" size={14} />
-                                                    <span>{lang === 'ar' ? 'طلبية نصية' : 'Custom Order'}</span>
+                                                    <Icon name="refresh-cw" size={13} className={storeRefreshing ? 'animate-spin text-amber-300' : 'text-emerald-300'} />
+                                                    <span>{storeRefreshing ? (lang === 'ar' ? 'تحديث...' : 'Sync...') : (lang === 'ar' ? 'تحديث' : 'Refresh')}</span>
                                                 </button>
-                                            )}
-                                        </div>
-                                    </div>
-
-                                    {/* Clean 2-Tab Switcher: Storefront vs My Orders */}
-                                    <div className="grid grid-cols-2 gap-1.5 bg-slate-950/50 p-1 rounded-2xl border border-white/10">
-                                        <button
-                                            type="button"
-                                            onClick={() => { haptic(); setStoreSubTab('catalog'); }}
-                                            className={`py-2 px-3 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition-all ${
-                                                storeSubTab !== 'orders'
-                                                    ? 'bg-indigo-600 text-white shadow-sm'
-                                                    : 'text-slate-300 hover:text-white'
-                                            }`}
-                                        >
-                                            <span>🏪</span>
-                                            <span>{lang === 'ar' ? 'المعارض والمنتجات' : 'Showrooms & Products'}</span>
-                                            <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-white/20">
-                                                {sortedStoresWithDist.length}
-                                            </span>
-                                        </button>
-                                        <button
-                                            type="button"
-                                            onClick={() => { haptic(); setStoreSubTab('orders'); }}
-                                            className={`py-2 px-3 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition-all ${
-                                                storeSubTab === 'orders'
-                                                    ? 'bg-indigo-600 text-white shadow-sm'
-                                                    : 'text-slate-300 hover:text-white'
-                                            }`}
-                                        >
-                                            <span>📦</span>
-                                            <span>{lang === 'ar' ? 'سجل طلبياتي' : 'My Orders'}</span>
-                                            <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-white/20">
-                                                {(data.storeOrders || []).length}
-                                            </span>
-                                        </button>
-                                    </div>
-                                </div>
-
-                                {/* Dropdown Work Site & Live GPS Selector Bar (For Distance Calculation & Auto-Expense Assignment) */}
-                                <div className="bg-white dark:bg-slate-800 p-3.5 rounded-3xl border border-slate-200 dark:border-slate-700 shadow-xs space-y-2.5">
-                                    <div className="flex items-center justify-between gap-2">
-                                        <div className="flex items-center gap-1.5 text-xs font-black text-slate-800 dark:text-slate-100">
-                                            <Icon name="map-pin" size={15} className="text-emerald-500 shrink-0" />
-                                            <span>{lang === 'ar' ? 'موقع طلبية العمل وحساب قرب المعارض:' : 'Work Site & Store Proximity:'}</span>
-                                        </div>
-                                        <span className="text-[10px] font-black px-2 py-0.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-800/60">
-                                            {storeRefProjId === '__LIVE_GPS__'
-                                                ? (lang === 'ar' ? '📡 حسب موقعي الحالي' : '📡 By Live GPS')
-                                                : (lang === 'ar' ? '🏗️ حسب موقع العمل' : '🏗️ By Work Site')}
-                                        </span>
-                                    </div>
-
-                                    <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-                                        {/* Dropdown List to Choose Any Work Site or Current Live GPS */}
-                                        <div className="relative flex-1">
-                                            <select
-                                                value={storeRefProjId === '__LIVE_GPS__' ? '__LIVE_GPS__' : (activeRefProject?.id || '__LIVE_GPS__')}
-                                                onChange={(e) => {
-                                                    haptic();
-                                                    const val = e.target.value;
-                                                    if (val === '__LIVE_GPS__') {
-                                                        setStoreRefProjId('__LIVE_GPS__');
-                                                        setStoreSortMode('nearest');
-                                                        setGpsLoading(true);
-                                                        requestGeolocation({ enableHighAccuracy: true, maximumAge: 0, forceFresh: true, timeout: 10000 }).then(pos => {
-                                                            setAdminLiveGps({
-                                                                lat: pos.coords.latitude,
-                                                                lng: pos.coords.longitude,
-                                                                acc: Math.round(pos.coords.accuracy || 0),
-                                                                updatedAt: Date.now()
-                                                            });
-                                                            addToast(lang === 'ar' ? 'تم تحديث موقعك الحالي وترتيب المعارض الأقرب إليه بدقة ✓' : 'Sorted by your current GPS location ✓');
-                                                        }).catch(() => {
-                                                            addToast(lang === 'ar' ? 'تعذر جلب الـ GPS، تأكد من تفعيل الموقع في هاتفك' : 'Could not fetch GPS');
-                                                        }).finally(() => setGpsLoading(false));
-                                                    } else {
-                                                        setStoreRefProjId(val);
-                                                        setOrderTargetProjId(val);
-                                                        setStoreSortMode('nearest');
-                                                        const chosenProj = data.projects.find(p => p.id === val);
-                                                        if (chosenProj) {
-                                                            const hasLoc = Boolean(extractRealCoords(chosenProj.location, resolvedGeoCache[`proj:${chosenProj.id}`]));
-                                                            addToast(
-                                                                lang === 'ar'
-                                                                    ? (hasLoc
-                                                                        ? `تم تحديد موقع العمل "${chosenProj.title}" وترتيب المعارض الأقرب إليه ✓`
-                                                                        : `تم اختيار "${chosenProj.title}" (لا توجد إحداثيات خريطة محفوظة للمشروع، يتم الحساب من موقعك الحالي)`)
-                                                                    : `Selected "${chosenProj.title}" ✓`
-                                                            );
-                                                        }
-                                                    }
-                                                }}
-                                                className="w-full p-3 rounded-2xl bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100 text-xs font-black outline-none focus:border-indigo-500 transition-colors"
-                                            >
-                                                {data.projects.length > 0 && (
-                                                    <optgroup label={lang === 'ar' ? '🏗️ مواقع العمل والمشاريع (لمعرفة المعارض القريبة للموقع حتى لو كنت بعيداً)' : '🏗️ Work Sites / Projects'}>
-                                                        {data.projects.map(p => {
-                                                            const pCoords = extractRealCoords(p.location, resolvedGeoCache[`proj:${p.id}`]);
-                                                            const hasCoords = Boolean(pCoords);
-                                                            const liveDist = (hasCoords && adminLiveGps) ? calcDistance(adminLiveGps.lat, adminLiveGps.lng, pCoords.lat, pCoords.lng) : null;
-                                                            const liveDistLabel = (liveDist !== null && isFinite(liveDist))
-                                                                ? (liveDist < 1000 ? ` • يبعد عنك ${liveDist}م` : ` • يبعد عنك ${(liveDist / 1000).toFixed(1)}كم`)
-                                                                : '';
-                                                            return (
-                                                                <option key={p.id} value={p.id}>
-                                                                    🏗️ {p.title} {hasCoords ? (lang === 'ar' ? `— (📍 الأقرب للموقع${liveDistLabel})` : '— (📍 Site GPS)') : (lang === 'ar' ? '— (بدون إحداثيات محفوظة)' : '— (No saved GPS)')}
-                                                                </option>
-                                                            );
-                                                        })}
-                                                    </optgroup>
-                                                )}
-                                                <optgroup label={lang === 'ar' ? '📡 موقعي الشخصي الآن' : '📡 My Current Location'}>
-                                                    <option value="__LIVE_GPS__">
-                                                        📍 {lang === 'ar' ? 'موقعي الحالي الآن (GPS) — عرض المعارض الأقرب لمكاني الحالي' : 'My Current GPS Location — Closest stores to me now'}
-                                                    </option>
-                                                </optgroup>
-                                            </select>
-                                        </div>
-
-                                        {/* Quick 1-Tap Button for Current Live GPS */}
-                                        <button
-                                            type="button"
-                                            onClick={() => {
-                                                haptic();
-                                                setStoreRefProjId('__LIVE_GPS__');
-                                                setStoreSortMode('nearest');
-                                                setGpsLoading(true);
-                                                requestGeolocation({ enableHighAccuracy: true, maximumAge: 0, forceFresh: true, timeout: 10000 }).then(pos => {
-                                                    const fresh = {
-                                                        lat: pos.coords.latitude,
-                                                        lng: pos.coords.longitude,
-                                                        acc: Math.round(pos.coords.accuracy || 0),
-                                                        updatedAt: Date.now()
-                                                    };
-                                                    setAdminLiveGps(fresh);
-                                                    addToast(lang === 'ar' ? `تم تحديث موقعك الحالي (±${fresh.acc || 15}م) وترتيب المعارض الأقرب إليك ✓` : 'Sorted by your live GPS ✓');
-                                                }).catch(() => {
-                                                    addToast(lang === 'ar' ? 'يرجى تفعيل خدمة الموقع (GPS) في الجهاز' : 'Please enable GPS');
-                                                }).finally(() => setGpsLoading(false));
-                                            }}
-                                            className={`shrink-0 px-3.5 py-2.5 rounded-2xl text-xs font-black flex items-center justify-center gap-1.5 border transition-all active:scale-95 ${
-                                                storeRefProjId === '__LIVE_GPS__'
-                                                    ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
-                                                    : 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/70'
-                                            }`}
-                                        >
-                                            <Icon name="crosshair" size={14} className={gpsLoading ? 'animate-spin' : ''} />
-                                            <span>{lang === 'ar' ? '📍 موقعي الحالي (GPS)' : '📍 My Current GPS'}</span>
-                                        </button>
-                                    </div>
-
-                                    {/* When searching by Current Live GPS, still allow choosing which Work Site receives the order invoice from a dropdown */}
-                                    {storeRefProjId === '__LIVE_GPS__' && data.projects.length > 0 && (
-                                        <div className="bg-emerald-50/70 dark:bg-emerald-950/30 p-2.5 rounded-2xl border border-emerald-200/80 dark:border-emerald-800/60 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                                            <span className="text-[11px] font-black text-emerald-800 dark:text-emerald-300">
-                                                🏗️ {lang === 'ar' ? 'تسجيل فاتورة الطلبية على حساب موقع العمل:' : 'Assign Order Invoice to Work Site:'}
-                                            </span>
-                                            <select
-                                                value={orderTargetProjId || nearestProjToLiveGps?.project?.id || data.projects[0]?.id || ''}
-                                                onChange={(e) => { haptic(); setOrderTargetProjId(e.target.value); }}
-                                                className="p-2 rounded-xl bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 text-slate-800 dark:text-slate-100 text-xs font-black outline-none"
-                                            >
-                                                {data.projects.map(p => (
-                                                    <option key={p.id} value={p.id}>
-                                                        🏗️ {p.title}
-                                                    </option>
-                                                ))}
-                                            </select>
-                                        </div>
-                                    )}
-
-                                    {/* Clear Informative Status Line explaining how distances are currently measured */}
-                                    <div className="text-[10px] font-bold text-slate-500 dark:text-slate-400 flex flex-col gap-1 pt-0.5">
-                                        {storeRefProjId === '__LIVE_GPS__' ? (
-                                            adminLiveGps ? (
-                                                <span className="text-emerald-600 dark:text-emerald-400">
-                                                    📡 {lang === 'ar'
-                                                        ? `يتم ترتيب المعارض حسب موقعك الحالي (GPS${adminLiveGps.acc ? ` بدقة ±${adminLiveGps.acc}م` : ''})${nearestProjToLiveGps ? ` • أقرب موقع عمل لك: "${nearestProjToLiveGps.project.title}" (${nearestProjToLiveGps.distText})` : ''}.`
-                                                        : `Sorted by your live GPS${nearestProjToLiveGps ? ` • Nearest site: "${nearestProjToLiveGps.project.title}" (${nearestProjToLiveGps.distText})` : ''}.`}
-                                                </span>
-                                            ) : (
-                                                <span className="text-amber-600 dark:text-amber-400">
-                                                    ⏳ {lang === 'ar'
-                                                        ? 'جاري التقاط موقعك الحالي (GPS)... تأكد من تفعيل خدمة الموقع في الهاتف.'
-                                                        : 'Acquiring your live GPS location...'}
-                                                </span>
-                                            )
-                                        ) : activeRefProject ? (
-                                            extractRealCoords(activeRefProject.location, resolvedGeoCache[`proj:${activeRefProject.id}`]) ? (
-                                                <span className="text-indigo-600 dark:text-indigo-400">
-                                                    ✅ {lang === 'ar'
-                                                        ? `يتم حساب المسافة وترتيب المعارض الأقرب إلى موقع العمل "${activeRefProject.title}" (حتى لو كنت بعيداً عن الموقع الآن).`
-                                                        : `Distances calculated from work site "${activeRefProject.title}".`}
-                                                </span>
-                                            ) : (
-                                                <span className="text-amber-600 dark:text-amber-400">
-                                                    ⚠️ {lang === 'ar'
-                                                        ? `موقع العمل "${activeRefProject.title}" ليس له إحداثيات خريطة محفوظة — يتم حساب المسافات من موقعك الحالي (GPS).`
-                                                        : `Work site "${activeRefProject.title}" has no saved coordinates — using your live GPS.`}
-                                                </span>
-                                            )
-                                        ) : null}
-                                    </div>
-                                </div>
-
-                                {/* MAIN TAB: STEP 1 (CHOOSE SHOWROOM) + STEP 2 (BROWSE ITS PRODUCTS) */}
-                                {storeSubTab !== 'orders' && (
-                                    <div className="space-y-3">
-                                        {/* STEP 1: SELECT ONE SHOWROOM, QUICK-ACCESS FAVORITES & MULTI-CRITERIA RATING */}
-                                        <div className="bg-white dark:bg-slate-800 p-3.5 rounded-3xl border border-slate-200 dark:border-slate-700 shadow-xs space-y-3">
-                                            <div className="flex flex-wrap items-center justify-between gap-2">
-                                                <div className="flex items-center gap-2">
-                                                    <span className="w-6 h-6 rounded-full bg-indigo-600 text-white text-xs font-black flex items-center justify-center">
-                                                        1
-                                                    </span>
-                                                    <div>
-                                                        <h3 className="text-xs font-black text-slate-800 dark:text-slate-100">
-                                                            {lang === 'ar' ? 'اختر المعرض (المفضلة، التقييم حسب المعايير، والوصول السريع)' : 'Step 1: Select Showroom (Favorites & Criteria)'}
-                                                        </h3>
-                                                    </div>
-                                                </div>
-
-                                                {/* Explicit Store Sort Bar with Favorites & Criteria */}
-                                                <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-900 p-1 rounded-xl border border-slate-200/70 dark:border-slate-700 overflow-x-auto hide-scroll max-w-full">
-                                                    <span className="text-[10px] font-black text-slate-400 px-1.5 shrink-0">
-                                                        {lang === 'ar' ? 'الترتيب حسب:' : 'Sort:'}
-                                                    </span>
-                                                    {[
-                                                        { id: 'nearest', labelAr: '📍 الأقرب', labelEn: 'Nearest' },
-                                                        { id: 'favorites', labelAr: '⭐ المفضلة أولاً', labelEn: 'Favorites' },
-                                                        { id: 'rating', labelAr: '🏆 الأعلى تقييماً', labelEn: 'Top Rated' },
-                                                        { id: 'crit_prices', labelAr: '💰 الأفضل سعراً وآجلاً', labelEn: 'Best Price' },
-                                                        { id: 'crit_quality', labelAr: '💎 الأعلى جودة', labelEn: 'Best Quality' },
-                                                        { id: 'crit_delivery', labelAr: '🚚 الأسرع توصيلاً', labelEn: 'Fast Delivery' },
-                                                        { id: 'products', labelAr: '📦 الأكثر منتجات', labelEn: 'Most Items' }
-                                                    ].map(sOpt => (
-                                                        <button
-                                                            key={sOpt.id}
-                                                            type="button"
-                                                            onClick={() => { haptic(); setStoreSortMode(sOpt.id); }}
-                                                            className={`shrink-0 px-2 py-1 rounded-lg text-[10px] font-black transition-all ${
-                                                                storeSortMode === sOpt.id
-                                                                    ? 'bg-indigo-600 text-white shadow-2xs'
-                                                                    : 'text-slate-600 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-slate-800'
-                                                            }`}
-                                                        >
-                                                            {lang === 'ar' ? sOpt.labelAr : sOpt.labelEn}
-                                                        </button>
-                                                    ))}
-                                                </div>
                                             </div>
 
-                                            {/* Specialty & Favorites Filter Chips */}
-                                            <div className="flex gap-1.5 overflow-x-auto hide-scroll">
-                                                {[
-                                                    { id: 'all', labelAr: 'كل المعارض', labelEn: 'All', icon: '🏪' },
-                                                    { id: 'favorites_only', labelAr: `المفضلة (${sortedStoresWithDist.filter(s => s.isFavorite).length})`, labelEn: `Favorites (${sortedStoresWithDist.filter(s => s.isFavorite).length})`, icon: '⭐' },
-                                                    { id: 'top_rated', labelAr: 'الأعلى تقييماً', labelEn: 'Top Rated', icon: '🏆' },
-                                                    ...STORE_TYPES.map(t => ({ id: t.id, labelAr: t.shortAr, labelEn: t.shortEn, icon: t.icon }))
-                                                ].map(tab => (
+                                            <div className="grid grid-cols-2 gap-1.5 bg-slate-950/50 p-1 rounded-2xl border border-white/10">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => { haptic(); setStoreSubTab('catalog'); }}
+                                                    className={`py-2 px-3 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition-all ${
+                                                        storeSubTab !== 'orders'
+                                                            ? 'bg-indigo-600 text-white shadow-sm'
+                                                            : 'text-slate-300 hover:text-white'
+                                                    }`}
+                                                >
+                                                    <span>🏪</span>
+                                                    <span>{lang === 'ar' ? 'المعارض' : 'Showrooms'}</span>
+                                                    <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-white/20">
+                                                        {sortedStoresWithDist.length}
+                                                    </span>
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => { haptic(); setStoreSubTab('orders'); }}
+                                                    className={`py-2 px-3 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition-all ${
+                                                        storeSubTab === 'orders'
+                                                            ? 'bg-indigo-600 text-white shadow-sm'
+                                                            : 'text-slate-300 hover:text-white'
+                                                    }`}
+                                                >
+                                                    <span>📦</span>
+                                                    <span>{lang === 'ar' ? 'طلبياتي' : 'My Orders'}</span>
+                                                    <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-white/20">
+                                                        {(data.storeOrders || []).length}
+                                                    </span>
+                                                </button>
+                                            </div>
+                                        </div>
+
+                                        {/* Compact Single-Line Location & GPS Bar (Expandable on Tap) */}
+                                        {storeSubTab !== 'orders' && (
+                                            <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-xs overflow-hidden">
+                                                <div className="px-3 py-2.5 flex items-center justify-between gap-2">
                                                     <button
-                                                        key={tab.id}
                                                         type="button"
-                                                        onClick={() => { haptic(); setStoreFilter(tab.id); }}
-                                                        className={`shrink-0 px-2.5 py-1.5 rounded-xl text-[11px] font-black flex items-center gap-1 border transition-all ${
-                                                            storeFilter === tab.id
-                                                                ? (tab.id === 'favorites_only' ? 'bg-amber-500 text-slate-950 border-amber-500 shadow-xs' : 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 border-slate-900')
-                                                                : 'bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                                                        onClick={() => { haptic(); setShowLocationBar(v => !v); }}
+                                                        className="flex items-center gap-2 min-w-0 flex-1 text-right"
+                                                    >
+                                                        <span className={`w-7 h-7 rounded-xl flex items-center justify-center shrink-0 ${
+                                                            storeRefProjId === '__LIVE_GPS__'
+                                                                ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400'
+                                                                : 'bg-indigo-100 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400'
+                                                        }`}>
+                                                            <Icon name="map-pin" size={14} />
+                                                        </span>
+                                                        <div className="min-w-0 flex-1">
+                                                            <p className="text-[10px] font-bold text-slate-400 leading-none">
+                                                                {lang === 'ar' ? 'حساب الأقرب حسب:' : 'Nearest to:'}
+                                                            </p>
+                                                            <p className="text-xs font-black text-slate-800 dark:text-slate-100 truncate mt-0.5">
+                                                                {storeRefProjId === '__LIVE_GPS__'
+                                                                    ? (lang === 'ar'
+                                                                        ? `موقعي الحالي (GPS${adminLiveGps?.acc ? ` ±${adminLiveGps.acc}م` : ''})`
+                                                                        : 'My Live GPS')
+                                                                    : (activeRefProject
+                                                                        ? `🏗️ ${activeRefProject.title}`
+                                                                        : (lang === 'ar' ? 'موقعي الحالي (GPS)' : 'My Live GPS'))}
+                                                            </p>
+                                                        </div>
+                                                        <span className="text-[10px] font-black px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shrink-0">
+                                                            {showLocationBar ? (lang === 'ar' ? 'إغلاق ▲' : 'Close ▲') : (lang === 'ar' ? 'تغيير ▾' : 'Change ▾')}
+                                                        </span>
+                                                    </button>
+
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => {
+                                                            haptic();
+                                                            setStoreRefProjId('__LIVE_GPS__');
+                                                            setStoreSortMode('nearest');
+                                                            setGpsLoading(true);
+                                                            requestGeolocation({ enableHighAccuracy: true, maximumAge: 0, forceFresh: true, timeout: 10000 }).then(pos => {
+                                                                const fresh = {
+                                                                    lat: pos.coords.latitude,
+                                                                    lng: pos.coords.longitude,
+                                                                    acc: Math.round(pos.coords.accuracy || 0),
+                                                                    updatedAt: Date.now()
+                                                                };
+                                                                setAdminLiveGps(fresh);
+                                                                addToast(lang === 'ar' ? `تم تحديث موقعك الحالي (±${fresh.acc || 15}م) ✓` : 'Live GPS updated ✓');
+                                                            }).catch(() => {
+                                                                addToast(lang === 'ar' ? 'يرجى تفعيل خدمة الموقع (GPS) في الهاتف' : 'Please enable GPS');
+                                                            }).finally(() => setGpsLoading(false));
+                                                        }}
+                                                        title={lang === 'ar' ? 'تحديث موقعي الحالي GPS' : 'Use Live GPS'}
+                                                        className={`w-9 h-9 rounded-xl flex items-center justify-center border shrink-0 active:scale-95 transition-all ${
+                                                            storeRefProjId === '__LIVE_GPS__'
+                                                                ? 'bg-emerald-600 text-white border-emerald-600'
+                                                                : 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
                                                         }`}
                                                     >
-                                                        <span>{tab.icon}</span>
-                                                        <span>{lang === 'ar' ? tab.labelAr : tab.labelEn}</span>
+                                                        <Icon name="crosshair" size={15} className={gpsLoading ? 'animate-spin' : ''} />
                                                     </button>
-                                                ))}
-                                            </div>
-
-                                            {/* Showrooms Horizontal Selector Cards */}
-                                            {(() => {
-                                                const visibleStores = sortedStoresWithDist.filter(st => {
-                                                    if (storeFilter === 'all') return true;
-                                                    if (storeFilter === 'favorites_only') return Boolean(st.isFavorite);
-                                                    if (storeFilter === 'top_rated') return st.overallRating >= 4 || Boolean(st.myRating);
-                                                    if (storeFilter === 'paint_agency') {
-                                                        return isPaintAgencyStore(st);
-                                                    }
-                                                    return st.storeType === storeFilter || (storeFilter !== 'general' && st.storeType === 'both');
-                                                });
-
-                                                if (storeRefreshing && visibleStores.length === 0) {
-                                                    return <SkeletonList count={3} variant="stores" />;
-                                                }
-
-                                                if (visibleStores.length === 0) {
-                                                    return (
-                                                        <div className="bg-slate-50 dark:bg-slate-900/70 border border-dashed border-slate-300 dark:border-slate-700 rounded-2xl p-6 text-center space-y-2">
-                                                            <p className="text-xs font-black text-slate-600 dark:text-slate-300">
-                                                                {storeFilter === 'favorites_only'
-                                                                    ? (lang === 'ar' ? 'لم تقم بإضافة معارض إلى قائمتك المفضلة بعد — اضغط على نجمة (☆) بجانب أي معرض لإضافته.' : 'No favorite showrooms yet — tap ☆ on any showroom.')
-                                                                    : (lang === 'ar' ? 'لا توجد معارض مضافة في هذا القسم حالياً.' : 'No active showrooms found.')}
-                                                            </p>
-                                                            <div className="flex items-center justify-center gap-2">
-                                                                {storeFilter !== 'all' && (
-                                                                    <button
-                                                                        type="button"
-                                                                        onClick={() => setStoreFilter('all')}
-                                                                        className="px-3.5 py-2 bg-slate-200 dark:bg-slate-700 text-slate-800 dark:text-slate-100 rounded-xl text-xs font-black"
-                                                                    >
-                                                                        {lang === 'ar' ? 'إظهار كل المعارض' : 'Show All'}
-                                                                    </button>
-                                                                )}
-                                                                <button
-                                                                    type="button"
-                                                                    onClick={refreshStoresAndProducts}
-                                                                    className="px-4 py-2 bg-indigo-600 text-white rounded-xl text-xs font-black inline-flex items-center gap-1.5 active:scale-95"
-                                                                >
-                                                                    <Icon name="refresh-cw" size={13} />
-                                                                    <span>{lang === 'ar' ? 'تحديث القائمة' : 'Refresh'}</span>
-                                                                </button>
-                                                            </div>
-                                                        </div>
-                                                    );
-                                                }
-
-                                                return (
-                                                    <div className="flex gap-2.5 overflow-x-auto hide-scroll pb-1">
-                                                        {visibleStores.map((st, idx) => {
-                                                            const isSelected = selectedShowroom?.id === st.id;
-                                                            const stProds = effectiveProductsList.filter(p => p.storeId === st.id);
-                                                            const exclusiveBrand = getStoreExclusiveBrand(st, stProds);
-                                                            const stType = (exclusiveBrand && st.storeType !== 'gypsum_board' && st.storeType !== 'decor')
-                                                                ? STORE_TYPES[0]
-                                                                : (STORE_TYPES.find(t => t.id === st.storeType) || STORE_TYPES[1] || STORE_TYPES[0]);
-                                                            const isClosest = storeSortMode === 'nearest' && idx === 0 && isFinite(st.distInfo.distMeters);
-                                                            const hasCartItems = ecomCart.length > 0 && ecomCart[0]?.storeId === st.id;
-
-                                                            return (
-                                                                <div
-                                                                    key={st.id}
-                                                                    onClick={() => selectShowroom(st)}
-                                                                    className={`shrink-0 w-64 p-3 rounded-2xl border text-right transition-all flex flex-col justify-between gap-2 cursor-pointer active:scale-95 ${
-                                                                        isSelected
-                                                                            ? 'bg-indigo-600 text-white border-indigo-600 shadow-md shadow-indigo-600/20 ring-2 ring-indigo-500/30'
-                                                                            : st.isFavorite
-                                                                                ? 'bg-amber-50/40 dark:bg-slate-900/95 text-slate-800 dark:text-slate-100 border-amber-300 dark:border-amber-700/70 hover:border-amber-400'
-                                                                                : 'bg-slate-50 dark:bg-slate-900/90 text-slate-800 dark:text-slate-100 border-slate-200 dark:border-slate-700 hover:border-indigo-400'
-                                                                    }`}
-                                                                >
-                                                                    <div className="space-y-1.5 w-full">
-                                                                        <div className="flex items-center justify-between gap-1">
-                                                                            <span className={`text-[10px] font-black px-2 py-0.5 rounded-lg truncate ${
-                                                                                isSelected
-                                                                                    ? 'bg-white/20 text-white'
-                                                                                    : exclusiveBrand
-                                                                                        ? 'bg-fuchsia-100 dark:bg-fuchsia-950/70 text-fuchsia-700 dark:text-fuchsia-300'
-                                                                                        : 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-300'
-                                                                            }`}>
-                                                                                {exclusiveBrand
-                                                                                    ? `🎯 وكالة ${exclusiveBrand.shortAr}`
-                                                                                    : `${stType.icon} ${lang === 'ar' ? stType.shortAr : stType.shortEn}`}
-                                                                            </span>
-
-                                                                            <div className="flex items-center gap-1 shrink-0">
-                                                                                {hasCartItems ? (
-                                                                                    <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-amber-400 text-slate-950">
-                                                                                        🛒 ({ecomCartSummary.totalQty})
-                                                                                    </span>
-                                                                                ) : isClosest ? (
-                                                                                    <span className={`text-[9px] font-black px-2 py-0.5 rounded-full ${
-                                                                                        isSelected ? 'bg-emerald-400 text-slate-950' : 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
-                                                                                    }`}>
-                                                                                        🏆 الأقرب • {st.distInfo.distText}
-                                                                                    </span>
-                                                                                ) : isFinite(st.distInfo.distMeters) ? (
-                                                                                    <span className={`text-[9px] font-black px-2 py-0.5 rounded-full ${
-                                                                                        isSelected ? 'bg-white/20 text-white' : 'bg-indigo-100 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300'
-                                                                                    }`}>
-                                                                                        📍 {st.distInfo.distText}
-                                                                                    </span>
-                                                                                ) : null}
-
-                                                                                {/* 1-Tap Favorite Star Toggle */}
-                                                                                <button
-                                                                                    type="button"
-                                                                                    onClick={(e) => toggleFavoriteStore(st, e)}
-                                                                                    title={lang === 'ar' ? (st.isFavorite ? 'إزالة من المفضلة' : 'إضافة للمعارض المفضلة') : 'Toggle Favorite'}
-                                                                                    className={`w-7 h-7 rounded-xl flex items-center justify-center text-sm transition-all active:scale-90 ${
-                                                                                        st.isFavorite
-                                                                                            ? 'bg-amber-400 text-slate-950 shadow-xs'
-                                                                                            : isSelected
-                                                                                                ? 'bg-white/15 text-white hover:bg-white/25'
-                                                                                                : 'bg-slate-200/70 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
-                                                                                    }`}
-                                                                                >
-                                                                                    {st.isFavorite ? '⭐' : '☆'}
-                                                                                </button>
-                                                                            </div>
-                                                                        </div>
-
-                                                                        <div className="flex items-center justify-between gap-1.5">
-                                                                            <h4 className="font-black text-xs truncate">
-                                                                                {st.name}
-                                                                            </h4>
-                                                                            {st.overallRating > 0 && (
-                                                                                <span className={`text-[10px] font-black px-1.5 py-0.5 rounded-lg shrink-0 ${
-                                                                                    isSelected
-                                                                                        ? 'bg-amber-300 text-slate-950'
-                                                                                        : 'bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300'
-                                                                                }`}>
-                                                                                    ★ {st.overallRating}
-                                                                                </span>
-                                                                            )}
-                                                                        </div>
-
-                                                                        {st.address && (
-                                                                            <p className={`text-[10px] font-bold truncate ${isSelected ? 'text-indigo-100' : 'text-slate-500 dark:text-slate-400'}`}>
-                                                                                📍 {st.governorate ? `${st.governorate} - ` : ''}{st.address}
-                                                                            </p>
-                                                                        )}
-
-                                                                        {/* Multi-Criteria Badges or Rate Showroom Button */}
-                                                                        {(st.myRating || st.overallRating > 0) ? (
-                                                                            <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                                                                                <span className={`text-[9px] font-black px-1.5 py-0.5 rounded ${isSelected ? 'bg-white/15 text-white' : 'bg-slate-200/70 dark:bg-slate-800 text-slate-700 dark:text-slate-300'}`}>
-                                                                                    💰{st.criteriaScores.prices || st.overallRating}
-                                                                                </span>
-                                                                                <span className={`text-[9px] font-black px-1.5 py-0.5 rounded ${isSelected ? 'bg-white/15 text-white' : 'bg-slate-200/70 dark:bg-slate-800 text-slate-700 dark:text-slate-300'}`}>
-                                                                                    💎{st.criteriaScores.quality || st.overallRating}
-                                                                                </span>
-                                                                                <span className={`text-[9px] font-black px-1.5 py-0.5 rounded ${isSelected ? 'bg-white/15 text-white' : 'bg-slate-200/70 dark:bg-slate-800 text-slate-700 dark:text-slate-300'}`}>
-                                                                                    🚚{st.criteriaScores.delivery || st.overallRating}
-                                                                                </span>
-                                                                                <button
-                                                                                    type="button"
-                                                                                    onClick={(e) => openStoreRatingModal(st, e)}
-                                                                                    className={`text-[9px] font-black px-1.5 py-0.5 rounded underline ${isSelected ? 'text-amber-200' : 'text-indigo-600 dark:text-indigo-400'}`}
-                                                                                >
-                                                                                    {lang === 'ar' ? 'تعديل التقييم' : 'Edit'}
-                                                                                </button>
-                                                                            </div>
-                                                                        ) : (
-                                                                            <button
-                                                                                type="button"
-                                                                                onClick={(e) => openStoreRatingModal(st, e)}
-                                                                                className={`text-[9.5px] font-black px-2 py-0.5 rounded-lg inline-flex items-center gap-1 ${
-                                                                                    isSelected
-                                                                                        ? 'bg-white/20 text-amber-200'
-                                                                                        : 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border border-amber-200/70 dark:border-amber-800/60'
-                                                                                }`}
-                                                                            >
-                                                                                <span>🌟</span>
-                                                                                <span>{lang === 'ar' ? 'تقييم المعرض حسب المعايير' : 'Rate Showroom'}</span>
-                                                                            </button>
-                                                                        )}
-
-                                                                        {st.myRating?.note && (
-                                                                            <p className={`text-[9.5px] font-bold truncate ${isSelected ? 'text-amber-200' : 'text-amber-700 dark:text-amber-300'}`}>
-                                                                                📝 {st.myRating.note}
-                                                                            </p>
-                                                                        )}
-                                                                    </div>
-
-                                                                    <div className={`pt-2 border-t flex items-center justify-between text-[10px] font-black w-full ${
-                                                                        isSelected ? 'border-white/20 text-indigo-100' : 'border-slate-200/70 dark:border-slate-700 text-slate-500 dark:text-slate-400'
-                                                                    }`}>
-                                                                        <span>
-                                                                            {exclusiveBrand
-                                                                                ? `🎨 كتالوج ${exclusiveBrand.shortAr}`
-                                                                                : `📦 ${st.productCount || 0} ${lang === 'ar' ? 'منتج' : 'items'}`}
-                                                                        </span>
-                                                                        {isFinite(st.distInfo.distMeters) ? (
-                                                                            <span className="dir-ltr">{st.distInfo.distText}</span>
-                                                                        ) : (
-                                                                            <span>{st.delivery !== false ? '🚚 توصيل' : ''}</span>
-                                                                        )}
-                                                                    </div>
-                                                                </div>
-                                                            );
-                                                        })}
-                                                        {data.stores.length >= storesFetchLimit && (
-                                                            <button
-                                                                type="button"
-                                                                onClick={() => { haptic(); setStoresFetchLimit(prev => prev + 60); }}
-                                                                className="shrink-0 w-44 p-3.5 rounded-2xl border-2 border-dashed border-indigo-300 dark:border-indigo-700 bg-indigo-50/70 dark:bg-indigo-950/30 text-indigo-700 dark:text-indigo-300 flex flex-col items-center justify-center gap-1.5 text-center active:scale-95 transition-all"
-                                                            >
-                                                                <span className="text-xl">➕</span>
-                                                                <span className="text-xs font-black">{lang === 'ar' ? 'تحميل المزيد من المعارض' : 'Load More Stores'}</span>
-                                                                <span className="text-[10px] font-bold opacity-75">({data.stores.length}+)</span>
-                                                            </button>
-                                                        )}
-                                                    </div>
-                                                );
-                                            })()}
-
-                                            {/* Selected Showroom Quick Actions, Favorite & Rating Controls, Payment Barcode & Exclusive Paint Agency Catalog Strip */}
-                                            {selectedShowroom && (() => {
-                                                const sCoords = extractCoords(selectedShowroom.location);
-                                                const directStoreUrl = selectedShowroom.location?.url || extractUrlFromText(selectedShowroom.location?.raw || '');
-                                                const navUrl = (sCoords && !sCoords.isSavedLink)
-                                                    ? (activeRefCoords
-                                                        ? `https://www.google.com/maps/dir/?api=1&origin=${activeRefCoords.lat},${activeRefCoords.lng}&destination=${sCoords.lat},${sCoords.lng}`
-                                                        : `https://maps.google.com/?q=${sCoords.lat},${sCoords.lng}`)
-                                                    : (directStoreUrl || (sCoords ? `https://maps.google.com/?q=${sCoords.lat},${sCoords.lng}` : null));
-                                                const waPhone = formatWhatsAppPhone(selectedShowroom.phone);
-                                                const accNum = getStoreAccountNumber(selectedShowroom);
-                                                const qrSrc = getStoreQrImageSrc(selectedShowroom, 160);
-                                                const payMethod = getStorePaymentMethodInfo(selectedShowroom.paymentMethod);
-                                                const exclusiveBrand = getStoreExclusiveBrand(selectedShowroom);
-                                                const showAgencyPanel = Boolean(exclusiveBrand);
-
-                                                return (
-                                                    <div className="space-y-2.5">
-                                                        <div className="bg-slate-50 dark:bg-slate-900/90 p-3 rounded-2xl border border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2">
-                                                            <div className="flex items-center gap-2 min-w-0">
-                                                                <span className="w-8 h-8 rounded-xl bg-indigo-100 dark:bg-indigo-950/70 text-indigo-600 dark:text-indigo-300 flex items-center justify-center font-black text-sm shrink-0">
-                                                                    {exclusiveBrand ? '🎯' : '🏪'}
-                                                                </span>
-                                                                <div className="min-w-0">
-                                                                    <div className="flex items-center gap-1.5 flex-wrap">
-                                                                        <span className="font-black text-xs text-slate-800 dark:text-slate-100 truncate">
-                                                                            {selectedShowroom.name}
-                                                                        </span>
-                                                                        {selectedShowroom.overallRating > 0 && (
-                                                                            <span className="text-[10px] font-black px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300">
-                                                                                ★ {selectedShowroom.overallRating}
-                                                                            </span>
-                                                                        )}
-                                                                        {exclusiveBrand && (
-                                                                            <span className="text-[10px] font-black px-2 py-0.5 rounded-md bg-fuchsia-100 dark:bg-fuchsia-950/70 text-fuchsia-700 dark:text-fuchsia-300">
-                                                                                🎯 وكالة {exclusiveBrand.shortAr}
-                                                                            </span>
-                                                                        )}
-                                                                        {isFinite(selectedShowroom.distInfo?.distMeters) && (
-                                                                            <span className="text-[10px] font-black px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 dir-ltr">
-                                                                                📍 {selectedShowroom.distInfo.distText}
-                                                                            </span>
-                                                                        )}
-                                                                    </div>
-                                                                    {accNum && (
-                                                                        <p className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 mt-0.5">
-                                                                            {payMethod.icon} {payMethod.shortLabel}: <span className="font-mono font-black dir-ltr">{accNum}</span>
-                                                                        </p>
-                                                                    )}
-                                                                </div>
-                                                            </div>
-
-                                                            <div className="flex items-center gap-1.5 flex-wrap">
-                                                                {/* Toggle Favorite Button */}
-                                                                <button
-                                                                    type="button"
-                                                                    onClick={(e) => toggleFavoriteStore(selectedShowroom, e)}
-                                                                    className={`px-2.5 py-1.5 rounded-xl text-[10px] font-black flex items-center gap-1 border active:scale-95 transition-all ${
-                                                                        selectedShowroom.isFavorite
-                                                                            ? 'bg-amber-400 text-slate-950 border-amber-400 shadow-xs'
-                                                                            : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
-                                                                    }`}
-                                                                >
-                                                                    <span>{selectedShowroom.isFavorite ? '⭐' : '☆'}</span>
-                                                                    <span>{selectedShowroom.isFavorite ? (lang === 'ar' ? 'بالمفضلة' : 'Favorited') : (lang === 'ar' ? 'للمفضلة' : 'Favorite')}</span>
-                                                                </button>
-
-                                                                {/* Rate Showroom by Criteria Button */}
-                                                                <button
-                                                                    type="button"
-                                                                    onClick={(e) => openStoreRatingModal(selectedShowroom, e)}
-                                                                    className="px-2.5 py-1.5 bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 rounded-xl text-[10px] font-black flex items-center gap-1 active:scale-95"
-                                                                >
-                                                                    <span>🌟</span>
-                                                                    <span>{lang === 'ar' ? 'تقييم المعرض' : 'Rate'}</span>
-                                                                </button>
-
-                                                                {(accNum || qrSrc) && (
-                                                                    <button
-                                                                        type="button"
-                                                                        onClick={() => { haptic(); setStoreQrModal(selectedShowroom); }}
-                                                                        className="px-2.5 py-1.5 bg-emerald-600 text-white rounded-xl text-[10px] font-black flex items-center gap-1 active:scale-95"
-                                                                    >
-                                                                        <span>💳</span>
-                                                                        <span>{lang === 'ar' ? 'باركود الدفع' : 'Pay QR'}</span>
-                                                                    </button>
-                                                                )}
-                                                                {navUrl && (
-                                                                    <a
-                                                                        href={navUrl}
-                                                                        target="_blank"
-                                                                        className="px-2.5 py-1.5 bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 rounded-xl text-[10px] font-black flex items-center gap-1 active:scale-95"
-                                                                    >
-                                                                        <Icon name="navigation" size={12} />
-                                                                        <span>{lang === 'ar' ? 'الخريطة' : 'Map'}</span>
-                                                                    </a>
-                                                                )}
-                                                                {waPhone && (
-                                                                    <a
-                                                                        href={`https://wa.me/${waPhone}`}
-                                                                        target="_blank"
-                                                                        className="p-1.5 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800 rounded-xl active:scale-95"
-                                                                        title="واتساب المعرض"
-                                                                    >
-                                                                        <Icon name="message-circle" size={15} />
-                                                                    </a>
-                                                                )}
-                                                                {selectedShowroom.phone && (
-                                                                    <a
-                                                                        href={`tel:${selectedShowroom.phone}`}
-                                                                        className="p-1.5 bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-200 rounded-xl active:scale-95"
-                                                                        title="اتصال بالمعرض"
-                                                                    >
-                                                                        <Icon name="phone" size={15} />
-                                                                    </a>
-                                                                )}
-                                                            </div>
-                                                        </div>
-
-                                                        {/* Exclusive Paint Agency Catalog Banner (Configured in Dashboard for this Showroom) */}
-                                                        {showAgencyPanel && exclusiveBrand && (
-                                                            <div className="bg-gradient-to-l from-fuchsia-950 via-indigo-950 to-slate-900 text-white p-3.5 rounded-2xl border border-fuchsia-500/30 shadow-md">
-                                                                <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2.5">
-                                                                    <div className="space-y-0.5">
-                                                                        <div className="flex items-center gap-1.5 flex-wrap">
-                                                                            <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-fuchsia-500/30 text-fuchsia-200 border border-fuchsia-400/30">
-                                                                                🎯 وكالة أصباغ معتمدة (كتالوج حصري)
-                                                                            </span>
-                                                                            <span className="text-xs font-black text-amber-300">
-                                                                                {exclusiveBrand.nameAr}
-                                                                            </span>
-                                                                        </div>
-                                                                        <p className="text-[11px] font-bold text-indigo-100">
-                                                                            {exclusiveBrand.hasCatalog
-                                                                                ? `كتالوج ألوان ${exclusiveBrand.shortAr} الخاص بمعرض "${selectedShowroom.name}" فقط (${exclusiveBrand.colors.length} كود لون أصلي)`
-                                                                                : `وكالة ${exclusiveBrand.shortAr} الخاصة بمعرض "${selectedShowroom.name}"`}
-                                                                        </p>
-                                                                    </div>
-                                                                    <button
-                                                                        type="button"
-                                                                        onClick={() => openStoreAgencyCatalog(selectedShowroom, exclusiveBrand.id)}
-                                                                        className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs flex items-center justify-center gap-1.5 shadow-md active:scale-95 shrink-0"
-                                                                    >
-                                                                        <span>🎨</span>
-                                                                        <span>
-                                                                            {exclusiveBrand.hasCatalog
-                                                                                ? `فتح كتالوج ألوان ${exclusiveBrand.shortAr} فقط (${exclusiveBrand.colors.length} لون)`
-                                                                                : `طلب صبغ ${exclusiveBrand.shortAr} من الوكالة`}
-                                                                        </span>
-                                                                    </button>
-                                                                </div>
-                                                            </div>
-                                                        )}
-                                                    </div>
-                                                );
-                                            })()}
-                                        </div>
-
-                                        {/* STEP 2: SELECTED SHOWROOM'S PRODUCTS ONLY */}
-                                        {selectedShowroom && (
-                                            <div className="bg-white dark:bg-slate-800 p-3.5 rounded-3xl border border-slate-200 dark:border-slate-700 shadow-xs space-y-3">
-                                                <div className="flex flex-wrap items-center justify-between gap-2">
-                                                    <div className="flex items-center gap-2">
-                                                        <span className="w-6 h-6 rounded-full bg-emerald-600 text-white text-xs font-black flex items-center justify-center">
-                                                            2
-                                                        </span>
-                                                        <div>
-                                                            <h3 className="text-xs font-black text-slate-800 dark:text-slate-100">
-                                                                {lang === 'ar'
-                                                                    ? `منتجات وأسعار "${selectedShowroom.name}"`
-                                                                    : `Products of "${selectedShowroom.name}"`}
-                                                            </h3>
-                                                        </div>
-                                                    </div>
-
-                                                    {/* Product Price Sort */}
-                                                    <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-900 p-1 rounded-xl border border-slate-200/70 dark:border-slate-700">
-                                                        {[
-                                                            { id: 'default', labelAr: 'الافتراضي', labelEn: 'Default' },
-                                                            { id: 'price_asc', labelAr: 'الأرخص ↑', labelEn: 'Low ↑' },
-                                                            { id: 'price_desc', labelAr: 'الأغلى ↓', labelEn: 'High ↓' }
-                                                        ].map(pSort => (
-                                                            <button
-                                                                key={pSort.id}
-                                                                type="button"
-                                                                onClick={() => { haptic(); setProdSortMode(pSort.id); }}
-                                                                className={`px-2 py-1 rounded-lg text-[10px] font-black transition-all ${
-                                                                    prodSortMode === pSort.id
-                                                                        ? 'bg-emerald-600 text-white shadow-2xs'
-                                                                        : 'text-slate-600 dark:text-slate-300'
-                                                                }`}
-                                                            >
-                                                                {lang === 'ar' ? pSort.labelAr : pSort.labelEn}
-                                                            </button>
-                                                        ))}
-                                                    </div>
                                                 </div>
 
-                                                {/* Search Input + Category Filter inside Selected Showroom */}
-                                                <div className="flex flex-col sm:flex-row gap-2">
-                                                    <div className="flex-1 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl px-3 flex items-center gap-2">
-                                                        <Icon name="search" size={15} className="text-slate-400" />
+                                                {showLocationBar && (
+                                                    <div className="px-3 pb-3 pt-2 border-t border-slate-100 dark:border-slate-700 space-y-2 bg-slate-50/70 dark:bg-slate-900/40">
+                                                        <select
+                                                            value={storeRefProjId === '__LIVE_GPS__' ? '__LIVE_GPS__' : (activeRefProject?.id || '__LIVE_GPS__')}
+                                                            onChange={(e) => {
+                                                                haptic();
+                                                                const val = e.target.value;
+                                                                if (val === '__LIVE_GPS__') {
+                                                                    setStoreRefProjId('__LIVE_GPS__');
+                                                                    setStoreSortMode('nearest');
+                                                                    setGpsLoading(true);
+                                                                    requestGeolocation({ enableHighAccuracy: true, maximumAge: 0, forceFresh: true, timeout: 10000 }).then(pos => {
+                                                                        setAdminLiveGps({
+                                                                            lat: pos.coords.latitude,
+                                                                            lng: pos.coords.longitude,
+                                                                            acc: Math.round(pos.coords.accuracy || 0),
+                                                                            updatedAt: Date.now()
+                                                                        });
+                                                                        addToast(lang === 'ar' ? 'تم ترتيب المعارض حسب موقعك الحالي ✓' : 'Sorted by your live GPS ✓');
+                                                                    }).catch(() => {
+                                                                        addToast(lang === 'ar' ? 'تعذر جلب الـ GPS' : 'Could not fetch GPS');
+                                                                    }).finally(() => setGpsLoading(false));
+                                                                } else {
+                                                                    setStoreRefProjId(val);
+                                                                    setOrderTargetProjId(val);
+                                                                    setStoreSortMode('nearest');
+                                                                    const chosenProj = data.projects.find(p => p.id === val);
+                                                                    if (chosenProj) {
+                                                                        const hasLoc = Boolean(extractRealCoords(chosenProj.location, resolvedGeoCache[`proj:${chosenProj.id}`]));
+                                                                        addToast(lang === 'ar'
+                                                                            ? (hasLoc ? `تم ترتيب المعارض الأقرب لمشروع "${chosenProj.title}" ✓` : `"${chosenProj.title}" بدون إحداثيات — يتم الحساب من موقعك الحالي`)
+                                                                            : `Selected "${chosenProj.title}" ✓`);
+                                                                    }
+                                                                }
+                                                                setShowLocationBar(false);
+                                                            }}
+                                                            className="w-full p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100 text-xs font-black outline-none focus:border-indigo-500"
+                                                        >
+                                                            {data.projects.length > 0 && (
+                                                                <optgroup label={lang === 'ar' ? '🏗️ مواقع العمل والمشاريع' : '🏗️ Work Sites'}>
+                                                                    {data.projects.map(p => {
+                                                                        const pCoords = extractRealCoords(p.location, resolvedGeoCache[`proj:${p.id}`]);
+                                                                        const liveDist = (pCoords && adminLiveGps) ? calcDistance(adminLiveGps.lat, adminLiveGps.lng, pCoords.lat, pCoords.lng) : null;
+                                                                        const liveDistLabel = (liveDist !== null && isFinite(liveDist))
+                                                                            ? (liveDist < 1000 ? ` (${liveDist}م)` : ` (${(liveDist / 1000).toFixed(1)}كم)`)
+                                                                            : '';
+                                                                        return (
+                                                                            <option key={p.id} value={p.id}>
+                                                                                🏗️ {p.title}{pCoords ? liveDistLabel : (lang === 'ar' ? ' — بدون إحداثيات' : ' — No GPS')}
+                                                                            </option>
+                                                                        );
+                                                                    })}
+                                                                </optgroup>
+                                                            )}
+                                                            <optgroup label={lang === 'ar' ? '📡 موقعي الحالي' : '📡 Live GPS'}>
+                                                                <option value="__LIVE_GPS__">
+                                                                    📍 {lang === 'ar' ? 'موقعي الحالي الآن (GPS)' : 'My Current GPS Location'}
+                                                                </option>
+                                                            </optgroup>
+                                                        </select>
+                                                        {storeRefProjId === '__LIVE_GPS__' && nearestProjToLiveGps && (
+                                                            <p className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
+                                                                📡 {lang === 'ar' ? `أقرب مشروع لك حالياً: "${nearestProjToLiveGps.project.title}" (${nearestProjToLiveGps.distText})` : `Nearest site: "${nearestProjToLiveGps.project.title}"`}
+                                                            </p>
+                                                        )}
+                                                    </div>
+                                                )}
+                                            </div>
+                                        )}
+
+                                        {/* DIRECTORY LIST (Clean Vertical Cards) */}
+                                        {storeSubTab !== 'orders' && (
+                                            <div className="space-y-2.5">
+                                                {/* Single Unified Search + Sort Row */}
+                                                <div className="flex items-center gap-2">
+                                                    <div className="flex-1 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-2xl px-3 flex items-center gap-2 shadow-xs">
+                                                        <Icon name="search" size={15} className="text-slate-400 shrink-0" />
                                                         <input
-                                                            value={storeSearch}
-                                                            onChange={e => setStoreSearch(e.target.value)}
-                                                            placeholder={lang === 'ar' ? `ابحث داخل منتجات ${selectedShowroom.name}...` : 'Search products in this store...'}
-                                                            className="w-full py-2.5 bg-transparent outline-none font-bold text-xs"
+                                                            value={storeDirSearch}
+                                                            onChange={e => setStoreDirSearch(e.target.value)}
+                                                            placeholder={lang === 'ar' ? 'ابحث عن معرض أو منطقة...' : 'Search showroom or area...'}
+                                                            className="w-full py-2.5 bg-transparent outline-none font-bold text-xs text-slate-800 dark:text-slate-100"
                                                         />
-                                                        {storeSearch && (
-                                                            <button type="button" onClick={() => setStoreSearch('')} className="text-slate-400">
+                                                        {storeDirSearch && (
+                                                            <button type="button" onClick={() => setStoreDirSearch('')} className="text-slate-400 p-1">
                                                                 <Icon name="x" size={14} />
                                                             </button>
                                                         )}
                                                     </div>
+
+                                                    <select
+                                                        value={storeSortMode}
+                                                        onChange={(e) => { haptic(); setStoreSortMode(e.target.value); }}
+                                                        aria-label={lang === 'ar' ? 'ترتيب المعارض' : 'Sort showrooms'}
+                                                        className="shrink-0 py-2.5 px-2.5 rounded-2xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-black outline-none shadow-xs"
+                                                    >
+                                                        <option value="nearest">{lang === 'ar' ? '📍 الأقرب' : 'Nearest'}</option>
+                                                        <option value="favorites">{lang === 'ar' ? '⭐ المفضلة' : 'Favorites'}</option>
+                                                        <option value="rating">{lang === 'ar' ? '🏆 التقييم' : 'Top Rated'}</option>
+                                                        <option value="crit_prices">{lang === 'ar' ? '💰 السعر' : 'Price'}</option>
+                                                        <option value="crit_quality">{lang === 'ar' ? '💎 الجودة' : 'Quality'}</option>
+                                                        <option value="crit_delivery">{lang === 'ar' ? '🚚 التوصيل' : 'Delivery'}</option>
+                                                        <option value="products">{lang === 'ar' ? '📦 المنتجات' : 'Most Items'}</option>
+                                                    </select>
                                                 </div>
 
-                                                {/* Dynamic Per-Showroom Sections Tabs (Configured from Dashboard for this Showroom) */}
-                                                {(() => {
-                                                    const allStoreProds = effectiveProductsList.filter(p => p.storeId === selectedShowroom.id);
-                                                    const showroomSections = [
-                                                        { id: 'all', icon: '🛍️', label: 'كل أقسام المعرض', labelEn: 'All Sections' },
-                                                        ...getStoreSectionsList(selectedShowroom, allStoreProds)
-                                                    ];
-                                                    return (
-                                                        <div className="flex gap-1.5 overflow-x-auto hide-scroll pb-0.5">
-                                                            {showroomSections.map(c => (
-                                                                <button
-                                                                    key={c.id}
-                                                                    type="button"
-                                                                    onClick={() => { haptic(); setProdCatFilter(c.id); }}
-                                                                    className={`shrink-0 px-2.5 py-1.5 rounded-xl text-[11px] font-black flex items-center gap-1 border transition-all ${
-                                                                        prodCatFilter === c.id
-                                                                            ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs'
-                                                                            : 'bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
-                                                                    }`}
-                                                                >
-                                                                    <span>{c.icon || '📂'}</span>
-                                                                    <span>{lang === 'ar' ? c.label : (c.labelEn || c.label)}</span>
-                                                                </button>
-                                                            ))}
-                                                        </div>
-                                                    );
-                                                })()}
+                                                {/* Single Clean Filter Row */}
+                                                <div className="flex gap-1.5 overflow-x-auto hide-scroll pb-0.5">
+                                                    {[
+                                                        { id: 'all', labelAr: 'الكل', labelEn: 'All', icon: '🏪' },
+                                                        { id: 'favorites_only', labelAr: `المفضلة (${sortedStoresWithDist.filter(s => s.isFavorite).length})`, labelEn: `Favorites (${sortedStoresWithDist.filter(s => s.isFavorite).length})`, icon: '⭐' },
+                                                        { id: 'top_rated', labelAr: 'الأعلى تقييماً', labelEn: 'Top Rated', icon: '🏆' },
+                                                        ...STORE_TYPES.map(t => ({ id: t.id, labelAr: t.shortAr, labelEn: t.shortEn, icon: t.icon }))
+                                                    ].map(tab => (
+                                                        <button
+                                                            key={tab.id}
+                                                            type="button"
+                                                            onClick={() => { haptic(); setStoreFilter(tab.id); }}
+                                                            className={`shrink-0 px-3 py-1.5 rounded-xl text-[11px] font-black flex items-center gap-1 border transition-all ${
+                                                                storeFilter === tab.id
+                                                                    ? (tab.id === 'favorites_only' ? 'bg-amber-500 text-slate-950 border-amber-500 shadow-xs' : 'bg-indigo-600 text-white border-indigo-600 shadow-xs')
+                                                                    : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                                                            }`}
+                                                        >
+                                                            <span>{tab.icon}</span>
+                                                            <span>{lang === 'ar' ? tab.labelAr : tab.labelEn}</span>
+                                                        </button>
+                                                    ))}
+                                                </div>
 
-                                                {/* Strictly Filtered Products for Selected Showroom Only */}
+                                                {/* Vertical Clean Showroom Cards */}
                                                 {(() => {
-                                                    const showroomProducts = effectiveProductsList
-                                                        .filter(p => p.storeId === selectedShowroom.id)
-                                                        .filter(p => prodCatFilter === 'all' || p.category === prodCatFilter)
-                                                        .filter(p => {
-                                                            if (!storeSearch.trim()) return true;
-                                                            const q = storeSearch.trim().toLowerCase();
-                                                            return String(p.name || '').toLowerCase().includes(q)
-                                                                || String(p.brand || '').toLowerCase().includes(q)
-                                                                || String(p.desc || '').toLowerCase().includes(q);
-                                                        })
-                                                        .sort((a, b) => {
-                                                            if (prodSortMode === 'price_asc') return (Number(a.price) || 0) - (Number(b.price) || 0);
-                                                            if (prodSortMode === 'price_desc') return (Number(b.price) || 0) - (Number(a.price) || 0);
-                                                            return 0;
-                                                        });
+                                                    const qDir = storeDirSearch.trim().toLowerCase();
+                                                    const visibleStores = sortedStoresWithDist.filter(st => {
+                                                        if (qDir) {
+                                                            const hay = `${st.name || ''} ${st.address || ''} ${st.governorate || ''}`.toLowerCase();
+                                                            if (!hay.includes(qDir)) return false;
+                                                        }
+                                                        if (storeFilter === 'all') return true;
+                                                        if (storeFilter === 'favorites_only') return Boolean(st.isFavorite);
+                                                        if (storeFilter === 'top_rated') return st.overallRating >= 4 || Boolean(st.myRating);
+                                                        if (storeFilter === 'paint_agency') return isPaintAgencyStore(st);
+                                                        return st.storeType === storeFilter || (storeFilter !== 'general' && st.storeType === 'both');
+                                                    });
 
-                                                    if (storeRefreshing && showroomProducts.length === 0) {
-                                                        return <SkeletonList count={4} variant="products" />;
+                                                    if (storeRefreshing && visibleStores.length === 0) {
+                                                        return <SkeletonList count={3} variant="stores" />;
                                                     }
 
-                                                    if (showroomProducts.length === 0) {
+                                                    if (visibleStores.length === 0) {
                                                         return (
-                                                            <div className="bg-slate-50 dark:bg-slate-900/60 border border-dashed border-slate-300 dark:border-slate-700 rounded-2xl p-6 text-center space-y-2.5">
-                                                                <p className="font-black text-xs text-slate-600 dark:text-slate-300">
-                                                                    {lang === 'ar'
-                                                                        ? `لا توجد منتجات مطابقة في معرض "${selectedShowroom.name}" حالياً.`
-                                                                        : `No products listed in "${selectedShowroom.name}" yet.`}
+                                                            <div className="bg-white dark:bg-slate-800 border border-dashed border-slate-300 dark:border-slate-700 rounded-3xl p-6 text-center space-y-2.5">
+                                                                <p className="text-xs font-black text-slate-600 dark:text-slate-300">
+                                                                    {storeFilter === 'favorites_only'
+                                                                        ? (lang === 'ar' ? 'لا توجد معارض في المفضلة بعد — اضغط على نجمة (☆) بجانب أي معرض لإضافته.' : 'No favorite showrooms yet.')
+                                                                        : (lang === 'ar' ? 'لا توجد معارض مطابقة للبحث أو التصنيف الحالي.' : 'No matching showrooms found.')}
                                                                 </p>
-                                                                <div className="flex flex-wrap items-center justify-center gap-2">
-                                                                    {(prodCatFilter !== 'all' || storeSearch) && (
+                                                                <div className="flex items-center justify-center gap-2">
+                                                                    {(storeFilter !== 'all' || storeDirSearch) && (
                                                                         <button
                                                                             type="button"
-                                                                            onClick={() => { setProdCatFilter('all'); setStoreSearch(''); }}
-                                                                            className="px-3.5 py-2 bg-slate-200 dark:bg-slate-700 text-slate-800 dark:text-slate-100 rounded-xl text-[11px] font-black"
+                                                                            onClick={() => { setStoreFilter('all'); setStoreDirSearch(''); }}
+                                                                            className="px-3.5 py-2 bg-slate-100 dark:bg-slate-700 text-slate-800 dark:text-slate-100 rounded-xl text-xs font-black"
                                                                         >
-                                                                            {lang === 'ar' ? 'إظهار كل أقسام المعرض' : 'Reset Filters'}
+                                                                            {lang === 'ar' ? 'عرض كل المعارض' : 'Show All'}
                                                                         </button>
                                                                     )}
                                                                     <button
                                                                         type="button"
-                                                                        onClick={() => openStoreOrderModal(selectedShowroom)}
-                                                                        className="px-3.5 py-2 bg-indigo-600 text-white rounded-xl text-[11px] font-black flex items-center gap-1.5"
+                                                                        onClick={refreshStoresAndProducts}
+                                                                        className="px-4 py-2 bg-indigo-600 text-white rounded-xl text-xs font-black inline-flex items-center gap-1.5 active:scale-95"
                                                                     >
-                                                                        <Icon name="clipboard-list" size={13} />
-                                                                        <span>{lang === 'ar' ? 'كتابة طلبية مواد نصية لهذا المعرض' : 'Write Custom Order'}</span>
+                                                                        <Icon name="refresh-cw" size={13} />
+                                                                        <span>{lang === 'ar' ? 'تحديث' : 'Refresh'}</span>
                                                                     </button>
                                                                 </div>
                                                             </div>
                                                         );
                                                     }
 
-                                                    const pagedShowroomProducts = showroomProducts.slice(0, storeProdLimit);
-                                                    const hasMoreStoreProducts = showroomProducts.length > storeProdLimit;
-
                                                     return (
-                                                        <div className="space-y-3">
+                                                        <div className="space-y-2.5">
+                                                            {visibleStores.map((st, idx) => {
+                                                                const stProds = effectiveProductsList.filter(p => p.storeId === st.id);
+                                                                const exclusiveBrand = getStoreExclusiveBrand(st, stProds);
+                                                                const stType = (exclusiveBrand && st.storeType !== 'gypsum_board' && st.storeType !== 'decor')
+                                                                    ? STORE_TYPES[0]
+                                                                    : (STORE_TYPES.find(t => t.id === st.storeType) || STORE_TYPES[1] || STORE_TYPES[0]);
+                                                                const isClosest = storeSortMode === 'nearest' && idx === 0 && !qDir && isFinite(st.distInfo.distMeters);
+                                                                const hasCartItems = ecomCart.length > 0 && ecomCart[0]?.storeId === st.id;
+
+                                                                return (
+                                                                    <div
+                                                                        key={st.id}
+                                                                        onClick={() => openShowroomDetail(st)}
+                                                                        className={`bg-white dark:bg-slate-800 p-3.5 rounded-3xl border shadow-xs flex items-center gap-3 cursor-pointer active:scale-95 transition-all ${
+                                                                            hasCartItems
+                                                                                ? 'border-amber-400 ring-2 ring-indigo-500/20'
+                                                                                : st.isFavorite
+                                                                                    ? 'border-amber-300 dark:border-amber-700'
+                                                                                    : 'border-slate-200/90 dark:border-slate-700 hover:border-indigo-400'
+                                                                        }`}
+                                                                    >
+                                                                        <div className={`w-12 h-12 rounded-2xl flex items-center justify-center text-xl shrink-0 border ${
+                                                                            exclusiveBrand
+                                                                                ? 'bg-fuchsia-50 dark:bg-fuchsia-950/50 border-fuchsia-200 dark:border-fuchsia-800/60'
+                                                                                : 'bg-indigo-50 dark:bg-indigo-950/50 border-indigo-200/70 dark:border-indigo-800/60'
+                                                                        }`}>
+                                                                            {exclusiveBrand ? '🎯' : stType.icon}
+                                                                        </div>
+
+                                                                        <div className="min-w-0 flex-1 space-y-1">
+                                                                            <div className="flex items-center gap-1.5 flex-wrap">
+                                                                                <h3 className="font-black text-sm text-slate-800 dark:text-white truncate">
+                                                                                    {st.name}
+                                                                                </h3>
+                                                                                {st.overallRating > 0 && (
+                                                                                    <span className="text-[10px] font-black px-1.5 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 shrink-0">
+                                                                                        ★ {st.overallRating}
+                                                                                    </span>
+                                                                                )}
+                                                                                {hasCartItems && (
+                                                                                    <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-amber-400 text-slate-950 shrink-0">
+                                                                                        🛒 {ecomCartSummary.totalQty}
+                                                                                    </span>
+                                                                                )}
+                                                                            </div>
+
+                                                                            <div className="flex items-center gap-1.5 flex-wrap text-[10px] font-bold">
+                                                                                <span className={`px-2 py-0.5 rounded-lg font-black ${
+                                                                                    exclusiveBrand
+                                                                                        ? 'bg-fuchsia-100 dark:bg-fuchsia-950/70 text-fuchsia-700 dark:text-fuchsia-300'
+                                                                                        : 'bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-300'
+                                                                                }`}>
+                                                                                    {exclusiveBrand
+                                                                                        ? `وكالة ${exclusiveBrand.shortAr}`
+                                                                                        : (lang === 'ar' ? stType.shortAr : stType.shortEn)}
+                                                                                </span>
+
+                                                                                {isClosest ? (
+                                                                                    <span className="px-2 py-0.5 rounded-lg bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 font-black">
+                                                                                        🏆 الأقرب • {st.distInfo.distText}
+                                                                                    </span>
+                                                                                ) : isFinite(st.distInfo.distMeters) ? (
+                                                                                    <span className="px-2 py-0.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 font-black dir-ltr">
+                                                                                        📍 {st.distInfo.distText}
+                                                                                    </span>
+                                                                                ) : null}
+
+                                                                                <span className="text-slate-500 dark:text-slate-400 font-black">
+                                                                                    {exclusiveBrand
+                                                                                        ? `• 🎨 كتالوج ألوان`
+                                                                                        : `• 📦 ${st.productCount || 0} ${lang === 'ar' ? 'منتج' : 'items'}`}
+                                                                                </span>
+                                                                            </div>
+
+                                                                            {st.address && (
+                                                                                <p className="text-[10px] font-bold text-slate-400 truncate">
+                                                                                    {st.governorate ? `${st.governorate} - ` : ''}{st.address}
+                                                                                </p>
+                                                                            )}
+                                                                        </div>
+
+                                                                        <div className="flex items-center gap-1.5 shrink-0">
+                                                                            <button
+                                                                                type="button"
+                                                                                onClick={(e) => toggleFavoriteStore(st, e)}
+                                                                                title={lang === 'ar' ? (st.isFavorite ? 'إزالة من المفضلة' : 'إضافة للمفضلة') : 'Toggle Favorite'}
+                                                                                className={`w-9 h-9 rounded-xl flex items-center justify-center text-base transition-all active:scale-90 ${
+                                                                                    st.isFavorite
+                                                                                        ? 'bg-amber-400 text-slate-950 shadow-xs'
+                                                                                        : 'bg-slate-100 dark:bg-slate-900 text-slate-400'
+                                                                                }`}
+                                                                            >
+                                                                                {st.isFavorite ? '⭐' : '☆'}
+                                                                            </button>
+                                                                            <span className="w-7 h-9 rounded-xl bg-indigo-50 dark:bg-indigo-950/50 text-indigo-600 dark:text-indigo-400 flex items-center justify-center">
+                                                                                <Icon name={lang === 'ar' ? 'chevron-left' : 'chevron-right'} size={16} />
+                                                                            </span>
+                                                                        </div>
+                                                                    </div>
+                                                                );
+                                                            })}
+
+                                                            {data.stores.length >= storesFetchLimit && (
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => { haptic(); setStoresFetchLimit(prev => prev + 60); }}
+                                                                    className="w-full py-2.5 bg-indigo-50 dark:bg-indigo-950/40 border border-dashed border-indigo-300 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300 rounded-2xl text-xs font-black flex items-center justify-center gap-1.5 active:scale-95"
+                                                                >
+                                                                    <span>➕</span>
+                                                                    <span>{lang === 'ar' ? `تحميل المزيد من المعارض (${data.stores.length}+)` : `Load More Showrooms (${data.stores.length}+)`}</span>
+                                                                </button>
+                                                            )}
+                                                        </div>
+                                                    );
+                                                })()}
+                                            </div>
+                                        )}
+
+                                        {/* SUB-TAB 2: SAVED MATERIAL ORDERS & INVOICES */}
+                                        {storeSubTab === 'orders' && (
+                                            <div className="bg-white dark:bg-slate-800 p-4 rounded-3xl border dark:border-slate-700 shadow-xs space-y-3">
+                                                <div className="flex justify-between items-center border-b dark:border-slate-700 pb-2.5">
+                                                    <h3 className="font-black text-xs text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                                                        <Icon name="clipboard-list" size={16} className="text-indigo-600 dark:text-indigo-400" />
+                                                        <span>{lang === 'ar' ? 'سجل المواد المطلوبة وطلبيات المتجر' : 'Required Materials & Store Orders'}</span>
+                                                    </h3>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => checkoutEcomCart(selectedShowroom || sortedStoresWithDist[0] || null)}
+                                                        className="px-3 py-1.5 bg-indigo-600 text-white rounded-xl text-[10px] font-black flex items-center gap-1 active:scale-95"
+                                                    >
+                                                        <Icon name="plus" size={12} />
+                                                        <span>{lang === 'ar' ? 'طلبية جديدة' : 'New Order'}</span>
+                                                    </button>
+                                                </div>
+
+                                                {(data.storeOrders || []).length === 0 ? (
+                                                    <div className="text-center py-8 space-y-2">
+                                                        <p className="text-xs text-slate-400 font-bold">
+                                                            {lang === 'ar'
+                                                                ? 'لا توجد طلبيات محفوظة بعد. اختر معرضاً وأضف المواد للسلة أو اضغط "طلبية جديدة"'
+                                                                : 'No orders yet. Open a showroom and add products or tap New Order'}
+                                                        </p>
+                                                    </div>
+                                                ) : (
+                                                    <div className="space-y-2.5">
+                                                        {[...(data.storeOrders || [])]
+                                                            .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))
+                                                            .slice(0, storeOrderLimit)
+                                                            .map(ord => {
+                                                                const projObj = data.projects.find(p => p.id === ord.projectId);
+                                                                const storeObj = effectiveStoresList.find(s => s.id === ord.storeId) || { name: ord.storeName, phone: ord.storePhone };
+                                                                const waPhone = formatWhatsAppPhone(ord.storePhone || storeObj?.phone);
+                                                                const waText = formatWhatsAppOrderText(storeObj, ord.items, projObj || { title: ord.projectTitle });
+
+                                                                return (
+                                                                    <div key={ord.id} className="bg-slate-50 dark:bg-slate-900 p-3.5 rounded-2xl border border-slate-200/80 dark:border-slate-700 space-y-2">
+                                                                        <div className="flex justify-between items-start gap-2">
+                                                                            <div>
+                                                                                <div className="flex flex-wrap items-center gap-1.5">
+                                                                                    <span className="font-black text-xs text-indigo-600 dark:text-indigo-400">
+                                                                                        🏪 {ord.storeName}
+                                                                                    </span>
+                                                                                    {ord.distText && (
+                                                                                        <span className="text-[9px] font-black px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400">
+                                                                                            📍 {ord.distText}
+                                                                                        </span>
+                                                                                    )}
+                                                                                </div>
+                                                                                <p className="text-[10px] text-slate-400 font-bold mt-0.5">
+                                                                                    {ord.projectTitle ? `🏗️ ${ord.projectTitle} • ` : ''}{ord.date}
+                                                                                </p>
+                                                                            </div>
+
+                                                                            <div className="flex items-center gap-1.5">
+                                                                                <span className={`text-[9px] font-black px-2 py-0.5 rounded-lg ${ord.status === 'purchased' ? 'bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300' : 'bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300'}`}>
+                                                                                    {ord.status === 'purchased'
+                                                                                        ? (lang === 'ar' ? `تم الشراء (${fmtMoney(ord.cost, lang)}) ✓` : `Purchased ✓`)
+                                                                                        : (lang === 'ar' ? 'قائمة مواد مطلوبة 📝' : 'Required List 📝')}
+                                                                                </span>
+                                                                                <button
+                                                                                    type="button"
+                                                                                    onClick={() => db.collection('store_orders').doc(ord.id).delete()}
+                                                                                    className="p-1 text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-900/20 rounded-lg"
+                                                                                >
+                                                                                    <Icon name="trash-2" size={14} />
+                                                                                </button>
+                                                                            </div>
+                                                                        </div>
+
+                                                                        <div className="bg-white dark:bg-slate-800 p-2.5 rounded-xl border border-slate-200/60 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 leading-relaxed">
+                                                                            {ord.items}
+                                                                        </div>
+
+                                                                        <div className="flex flex-wrap gap-1.5 pt-1">
+                                                                            {waPhone && (
+                                                                                <a
+                                                                                    href={`https://wa.me/${waPhone}?text=${encodeURIComponent(waText)}`}
+                                                                                    target="_blank"
+                                                                                    onClick={() => {
+                                                                                        haptic(15);
+                                                                                        if (!ord.sentViaWhatsApp) {
+                                                                                            const calcQty = ord.totalQty || (ord.orderDetails || []).reduce((s, x) => s + (Number(x.qty) || 1), 0) || 1;
+                                                                                            db.collection('store_orders').doc(ord.id).update({
+                                                                                                sentViaWhatsApp: true,
+                                                                                                whatsappSentAt: Date.now(),
+                                                                                                totalQty: calcQty
+                                                                                            }).catch(() => {});
+                                                                                        }
+                                                                                    }}
+                                                                                    className="flex-1 min-w-[120px] py-2 px-3 bg-emerald-600 text-white rounded-xl text-[10px] font-black flex items-center justify-center gap-1.5 active:scale-95 shadow-xs"
+                                                                                >
+                                                                                    <Icon name="message-circle" size={13} />
+                                                                                    <span>{ord.sentViaWhatsApp ? (lang === 'ar' ? 'تم الإرسال واتساب ✓ (إعادة إرسال)' : 'Sent via WhatsApp ✓') : (lang === 'ar' ? 'إرسال الطلبية للمعرض واتساب' : 'Send via WhatsApp')}</span>
+                                                                                </a>
+                                                                            )}
+                                                                            <button
+                                                                                type="button"
+                                                                                onClick={() => copyToClipboard(waText, () => addToast(lang === 'ar' ? 'تم نسخ قائمة المواد المطلوبة ✓' : 'Copied ✓'))}
+                                                                                className="py-2 px-3 bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-xl text-[10px] font-black flex items-center justify-center gap-1 active:scale-95"
+                                                                            >
+                                                                                <Icon name="copy" size={13} />
+                                                                                <span>{lang === 'ar' ? 'نسخ القائمة' : 'Copy List'}</span>
+                                                                            </button>
+                                                                            {ord.status !== 'purchased' && (
+                                                                                <button
+                                                                                    type="button"
+                                                                                    onClick={() => convertOrderToExpense(ord)}
+                                                                                    className="flex-1 min-w-[130px] py-2 px-3 bg-rose-500 text-white rounded-xl text-[10px] font-black flex items-center justify-center gap-1 active:scale-95 shadow-xs"
+                                                                                >
+                                                                                    <Icon name="shopping-bag" size={13} />
+                                                                                    <span>{lang === 'ar' ? 'اعتماد كفاتورة شراء بالسجل المالي' : 'Record as Expense'}</span>
+                                                                                </button>
+                                                                            )}
+                                                                        </div>
+                                                                    </div>
+                                                                );
+                                                            })}
+                                                        {(data.storeOrders || []).length > storeOrderLimit && (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => { haptic(); setStoreOrderLimit(l => l + 20); }}
+                                                                className="w-full py-2.5 bg-slate-100 dark:bg-slate-700/80 text-indigo-600 dark:text-indigo-300 rounded-2xl text-xs font-black flex items-center justify-center gap-1.5 active:scale-95"
+                                                            >
+                                                                <span>⬇️</span>
+                                                                <span>
+                                                                    {lang === 'ar'
+                                                                        ? `عرض المزيد من الطلبيات (${(data.storeOrders || []).length - storeOrderLimit} متبقية)`
+                                                                        : `Load More Orders (${(data.storeOrders || []).length - storeOrderLimit} remaining)`}
+                                                                </span>
+                                                            </button>
+                                                        )}
+                                                    </div>
+                                                )}
+                                            </div>
+                                        )}
+                                    </div>
+                                )}
+
+                                {/* LEVEL 2: INSIDE SELECTED SHOWROOM (Focused Shopping Experience) */}
+                                {openedShowroom && (() => {
+                                    const sCoords = extractCoords(openedShowroom.location);
+                                    const directStoreUrl = openedShowroom.location?.url || extractUrlFromText(openedShowroom.location?.raw || '');
+                                    const navUrl = (sCoords && !sCoords.isSavedLink)
+                                        ? (activeRefCoords
+                                            ? `https://www.google.com/maps/dir/?api=1&origin=${activeRefCoords.lat},${activeRefCoords.lng}&destination=${sCoords.lat},${sCoords.lng}`
+                                            : `https://maps.google.com/?q=${sCoords.lat},${sCoords.lng}`)
+                                        : (directStoreUrl || (sCoords ? `https://maps.google.com/?q=${sCoords.lat},${sCoords.lng}` : null));
+                                    const waPhone = formatWhatsAppPhone(openedShowroom.phone);
+                                    const accNum = getStoreAccountNumber(openedShowroom);
+                                    const qrSrc = getStoreQrImageSrc(openedShowroom, 160);
+                                    const payMethod = getStorePaymentMethodInfo(openedShowroom.paymentMethod);
+                                    const allStoreProds = effectiveProductsList.filter(p => p.storeId === openedShowroom.id);
+                                    const exclusiveBrand = getStoreExclusiveBrand(openedShowroom, allStoreProds);
+                                    const showroomSections = [
+                                        { id: 'all', icon: '🛍️', label: 'كل الأقسام', labelEn: 'All Sections' },
+                                        ...getStoreSectionsList(openedShowroom, allStoreProds)
+                                    ];
+                                    const showroomProducts = allStoreProds
+                                        .filter(p => prodCatFilter === 'all' || p.category === prodCatFilter)
+                                        .filter(p => {
+                                            if (!storeSearch.trim()) return true;
+                                            const q = storeSearch.trim().toLowerCase();
+                                            return String(p.name || '').toLowerCase().includes(q)
+                                                || String(p.brand || '').toLowerCase().includes(q)
+                                                || String(p.desc || '').toLowerCase().includes(q);
+                                        })
+                                        .sort((a, b) => {
+                                            if (prodSortMode === 'price_asc') return (Number(a.price) || 0) - (Number(b.price) || 0);
+                                            if (prodSortMode === 'price_desc') return (Number(b.price) || 0) - (Number(a.price) || 0);
+                                            return 0;
+                                        });
+                                    const pagedShowroomProducts = showroomProducts.slice(0, storeProdLimit);
+                                    const hasMoreStoreProducts = showroomProducts.length > storeProdLimit;
+
+                                    return (
+                                        <div className="space-y-3">
+                                            {/* Clean Showroom Header with Explicit Back Button + Unified Actions (Zero Duplication) */}
+                                            <div className="bg-gradient-to-l from-slate-900 via-indigo-950 to-slate-900 text-white p-3.5 rounded-3xl shadow-lg border border-indigo-500/25 space-y-3">
+                                                <div className="flex items-center justify-between gap-2">
+                                                    <ProminentBackButton
+                                                        onClick={closeShowroomDetail}
+                                                        label={lang === 'ar' ? 'رجوع للمعارض' : 'Back to Showrooms'}
+                                                        lang={lang}
+                                                        variant="darkBanner"
+                                                    />
+
+                                                    <div className="flex items-center gap-1.5">
+                                                        <button
+                                                            type="button"
+                                                            onClick={(e) => toggleFavoriteStore(openedShowroom, e)}
+                                                            className={`px-2.5 py-1.5 rounded-xl text-[11px] font-black flex items-center gap-1 active:scale-95 transition-all ${
+                                                                openedShowroom.isFavorite
+                                                                    ? 'bg-amber-400 text-slate-950'
+                                                                    : 'bg-white/10 text-white border border-white/15'
+                                                            }`}
+                                                        >
+                                                            <span>{openedShowroom.isFavorite ? '⭐' : '☆'}</span>
+                                                            <span>{openedShowroom.isFavorite ? (lang === 'ar' ? 'مفضل' : 'Saved') : (lang === 'ar' ? 'تفضيل' : 'Save')}</span>
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            onClick={(e) => openStoreRatingModal(openedShowroom, e)}
+                                                            className="px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-amber-300 text-[11px] font-black flex items-center gap-1 active:scale-95"
+                                                        >
+                                                            <span>🌟</span>
+                                                            <span>{lang === 'ar' ? 'تقييم' : 'Rate'}</span>
+                                                        </button>
+                                                    </div>
+                                                </div>
+
+                                                <div className="space-y-1">
+                                                    <div className="flex items-center gap-2 flex-wrap">
+                                                        <h2 className="text-base font-black text-white">
+                                                            {openedShowroom.name}
+                                                        </h2>
+                                                        {openedShowroom.overallRating > 0 && (
+                                                            <span className="text-[10px] font-black px-2 py-0.5 rounded-lg bg-amber-400 text-slate-950">
+                                                                ★ {openedShowroom.overallRating}
+                                                            </span>
+                                                        )}
+                                                        {isFinite(openedShowroom.distInfo?.distMeters) && (
+                                                            <span className="text-[10px] font-black px-2 py-0.5 rounded-lg bg-emerald-500/25 text-emerald-200 border border-emerald-400/30 dir-ltr">
+                                                                📍 {openedShowroom.distInfo.distText}
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                    {openedShowroom.address && (
+                                                        <p className="text-[11px] font-bold text-indigo-200">
+                                                            {openedShowroom.governorate ? `${openedShowroom.governorate} - ` : ''}{openedShowroom.address}
+                                                        </p>
+                                                    )}
+                                                    {accNum && (
+                                                        <p className="text-[10px] font-bold text-emerald-300">
+                                                            {payMethod.icon} {payMethod.shortLabel}: <span className="font-mono font-black dir-ltr">{accNum}</span>
+                                                        </p>
+                                                    )}
+                                                </div>
+
+                                                {/* Single Row Quick Contact & Order Actions */}
+                                                <div className="flex items-center gap-1.5 flex-wrap pt-1 border-t border-white/10">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => openStoreOrderModal(openedShowroom)}
+                                                        className="px-3 py-1.5 rounded-xl bg-amber-400 text-slate-950 text-[11px] font-black flex items-center gap-1 active:scale-95 shadow-xs"
+                                                    >
+                                                        <Icon name="clipboard-list" size={13} />
+                                                        <span>{lang === 'ar' ? 'طلبية نصية' : 'Custom Order'}</span>
+                                                    </button>
+                                                    {(accNum || qrSrc) && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => { haptic(); setStoreQrModal(openedShowroom); }}
+                                                            className="px-3 py-1.5 rounded-xl bg-emerald-500/25 border border-emerald-400/40 text-emerald-100 text-[11px] font-black flex items-center gap-1 active:scale-95"
+                                                        >
+                                                            <span>💳</span>
+                                                            <span>{lang === 'ar' ? 'باركود الدفع' : 'Pay QR'}</span>
+                                                        </button>
+                                                    )}
+                                                    {navUrl && (
+                                                        <a
+                                                            href={navUrl}
+                                                            target="_blank"
+                                                            className="px-3 py-1.5 rounded-xl bg-white/10 border border-white/15 text-white text-[11px] font-black flex items-center gap-1 active:scale-95"
+                                                        >
+                                                            <Icon name="navigation" size={12} />
+                                                            <span>{lang === 'ar' ? 'الخريطة' : 'Map'}</span>
+                                                        </a>
+                                                    )}
+                                                    {waPhone && (
+                                                        <a
+                                                            href={`https://wa.me/${waPhone}`}
+                                                            target="_blank"
+                                                            className="px-2.5 py-1.5 rounded-xl bg-emerald-600 text-white text-[11px] font-black flex items-center gap-1 active:scale-95"
+                                                        >
+                                                            <Icon name="message-circle" size={13} />
+                                                            <span>{lang === 'ar' ? 'واتساب' : 'WhatsApp'}</span>
+                                                        </a>
+                                                    )}
+                                                    {openedShowroom.phone && (
+                                                        <a
+                                                            href={`tel:${openedShowroom.phone}`}
+                                                            className="px-2.5 py-1.5 rounded-xl bg-white/10 border border-white/15 text-white text-[11px] font-black flex items-center gap-1 active:scale-95"
+                                                        >
+                                                            <Icon name="phone" size={13} />
+                                                            <span>{lang === 'ar' ? 'اتصال' : 'Call'}</span>
+                                                        </a>
+                                                    )}
+                                                </div>
+                                            </div>
+
+                                            {/* Exclusive Paint Agency Catalog Banner */}
+                                            {exclusiveBrand && (
+                                                <div className="bg-gradient-to-l from-fuchsia-950 via-indigo-950 to-slate-900 text-white p-3.5 rounded-3xl border border-fuchsia-500/30 shadow-md flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2.5">
+                                                    <div className="space-y-0.5">
+                                                        <div className="flex items-center gap-1.5 flex-wrap">
+                                                            <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-fuchsia-500/30 text-fuchsia-200 border border-fuchsia-400/30">
+                                                                🎯 وكالة أصباغ معتمدة
+                                                            </span>
+                                                            <span className="text-xs font-black text-amber-300">
+                                                                {exclusiveBrand.nameAr}
+                                                            </span>
+                                                        </div>
+                                                        <p className="text-[11px] font-bold text-indigo-100">
+                                                            {exclusiveBrand.hasCatalog
+                                                                ? `كتالوج ألوان ${exclusiveBrand.shortAr} الرسمي (${exclusiveBrand.colors.length} كود لون أصلي)`
+                                                                : `وكالة ${exclusiveBrand.shortAr} الخاصة بالمعرض`}
+                                                        </p>
+                                                    </div>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => openStoreAgencyCatalog(openedShowroom, exclusiveBrand.id)}
+                                                        className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs flex items-center justify-center gap-1.5 shadow-md active:scale-95 shrink-0"
+                                                    >
+                                                        <span>🎨</span>
+                                                        <span>
+                                                            {exclusiveBrand.hasCatalog
+                                                                ? `فتح كتالوج ألوان ${exclusiveBrand.shortAr} (${exclusiveBrand.colors.length})`
+                                                                : `طلب صبغ ${exclusiveBrand.shortAr}`}
+                                                        </span>
+                                                    </button>
+                                                </div>
+                                            )}
+
+                                            {/* Search + Price Sort + Showroom Sections */}
+                                            <div className="space-y-2.5">
+                                                <div className="flex items-center gap-2">
+                                                    <div className="flex-1 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-2xl px-3 flex items-center gap-2 shadow-xs">
+                                                        <Icon name="search" size={15} className="text-slate-400 shrink-0" />
+                                                        <input
+                                                            value={storeSearch}
+                                                            onChange={e => setStoreSearch(e.target.value)}
+                                                            placeholder={lang === 'ar' ? `ابحث في منتجات ${openedShowroom.name}...` : 'Search products...'}
+                                                            className="w-full py-2.5 bg-transparent outline-none font-bold text-xs text-slate-800 dark:text-slate-100"
+                                                        />
+                                                        {storeSearch && (
+                                                            <button type="button" onClick={() => setStoreSearch('')} className="text-slate-400 p-1">
+                                                                <Icon name="x" size={14} />
+                                                            </button>
+                                                        )}
+                                                    </div>
+
+                                                    <select
+                                                        value={prodSortMode}
+                                                        onChange={(e) => { haptic(); setProdSortMode(e.target.value); }}
+                                                        aria-label={lang === 'ar' ? 'ترتيب الأسعار' : 'Sort prices'}
+                                                        className="shrink-0 py-2.5 px-2.5 rounded-2xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-black outline-none shadow-xs"
+                                                    >
+                                                        <option value="default">{lang === 'ar' ? 'الافتراضي' : 'Default'}</option>
+                                                        <option value="price_asc">{lang === 'ar' ? 'الأرخص ↑' : 'Low ↑'}</option>
+                                                        <option value="price_desc">{lang === 'ar' ? 'الأغلى ↓' : 'High ↓'}</option>
+                                                    </select>
+                                                </div>
+
+                                                {showroomSections.length > 1 && (
+                                                    <div className="flex gap-1.5 overflow-x-auto hide-scroll pb-0.5">
+                                                        {showroomSections.map(c => (
+                                                            <button
+                                                                key={c.id}
+                                                                type="button"
+                                                                onClick={() => { haptic(); setProdCatFilter(c.id); }}
+                                                                className={`shrink-0 px-3 py-1.5 rounded-xl text-[11px] font-black flex items-center gap-1 border transition-all ${
+                                                                    prodCatFilter === c.id
+                                                                        ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                                                                        : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                                                                }`}
+                                                            >
+                                                                <span>{c.icon || '📂'}</span>
+                                                                <span>{lang === 'ar' ? c.label : (c.labelEn || c.label)}</span>
+                                                            </button>
+                                                        ))}
+                                                    </div>
+                                                )}
+
+                                                {/* Products Grid */}
+                                                {storeRefreshing && showroomProducts.length === 0 ? (
+                                                    <SkeletonList count={4} variant="products" />
+                                                ) : showroomProducts.length === 0 ? (
+                                                    <div className="bg-white dark:bg-slate-800 border border-dashed border-slate-300 dark:border-slate-700 rounded-3xl p-6 text-center space-y-2.5">
+                                                        <p className="font-black text-xs text-slate-600 dark:text-slate-300">
+                                                            {lang === 'ar'
+                                                                ? `لا توجد منتجات مطابقة في "${openedShowroom.name}" حالياً.`
+                                                                : `No matching products in "${openedShowroom.name}".`}
+                                                        </p>
+                                                        <div className="flex flex-wrap items-center justify-center gap-2">
+                                                            {(prodCatFilter !== 'all' || storeSearch) && (
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => { setProdCatFilter('all'); setStoreSearch(''); }}
+                                                                    className="px-3.5 py-2 bg-slate-100 dark:bg-slate-700 text-slate-800 dark:text-slate-100 rounded-xl text-[11px] font-black"
+                                                                >
+                                                                    {lang === 'ar' ? 'إظهار كل الأقسام' : 'Reset Filters'}
+                                                                </button>
+                                                            )}
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => openStoreOrderModal(openedShowroom)}
+                                                                className="px-3.5 py-2 bg-indigo-600 text-white rounded-xl text-[11px] font-black flex items-center gap-1.5"
+                                                            >
+                                                                <Icon name="clipboard-list" size={13} />
+                                                                <span>{lang === 'ar' ? 'كتابة طلبية نصية لهذا المعرض' : 'Write Custom Order'}</span>
+                                                            </button>
+                                                        </div>
+                                                    </div>
+                                                ) : (
+                                                    <div className="space-y-3">
                                                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                                                             {pagedShowroomProducts.map(prod => {
                                                                 const matchingCartLines = ecomCart.filter(c => (c.productId || c.id) === prod.id);
@@ -9143,15 +9322,15 @@
                                                                 return (
                                                                     <div
                                                                         key={prod.id}
-                                                                        className={`p-3 rounded-2xl border flex flex-col justify-between gap-2.5 transition-all ${
+                                                                        className={`p-3 rounded-2xl border flex flex-col justify-between gap-2.5 transition-all shadow-xs ${
                                                                             totalProdQtyInCart > 0
-                                                                                ? 'bg-indigo-50/40 dark:bg-indigo-950/20 border-indigo-400 dark:border-indigo-600'
-                                                                                : 'bg-slate-50/70 dark:bg-slate-900/60 border-slate-200/90 dark:border-slate-700'
+                                                                                ? 'bg-indigo-50/70 dark:bg-indigo-950/30 border-indigo-400 dark:border-indigo-500'
+                                                                                : 'bg-white dark:bg-slate-800 border-slate-200/90 dark:border-slate-700'
                                                                         }`}
                                                                     >
                                                                         <div className="space-y-2">
                                                                             <div className="flex items-start gap-2.5">
-                                                                                <div className="w-16 h-16 rounded-2xl bg-white dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 flex items-center justify-center overflow-hidden shrink-0">
+                                                                                <div className="w-16 h-16 rounded-2xl bg-slate-50 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 flex items-center justify-center overflow-hidden shrink-0">
                                                                                     <SmartMediaImg
                                                                                         src={prod.imageUrl}
                                                                                         alt={prod.name}
@@ -9194,9 +9373,8 @@
                                                                                 </div>
                                                                             </div>
 
-                                                                            {/* Paint Color Codes Selected for this Product */}
                                                                             {needsColorCode && matchingCartLines.length > 0 && (
-                                                                                <div className="bg-white dark:bg-slate-800 border border-fuchsia-200 dark:border-fuchsia-800/60 rounded-xl p-2 space-y-1">
+                                                                                <div className="bg-white dark:bg-slate-900 border border-fuchsia-200 dark:border-fuchsia-800/60 rounded-xl p-2 space-y-1">
                                                                                     {matchingCartLines.map(line => (
                                                                                         <div key={line.id} className="flex items-center justify-between gap-1.5 text-[10px] font-bold">
                                                                                             <div className="flex items-center gap-1.5 min-w-0">
@@ -9222,7 +9400,6 @@
                                                                             )}
                                                                         </div>
 
-                                                                        {/* Price & Action Button */}
                                                                         <div className="pt-2 border-t border-slate-200/70 dark:border-slate-700/70 flex items-center justify-between gap-2">
                                                                             <div>
                                                                                 <span className="font-black text-sm text-emerald-600 dark:text-emerald-400 dir-ltr">
@@ -9248,11 +9425,11 @@
                                                                                     </span>
                                                                                 </button>
                                                                             ) : inCart ? (
-                                                                                <div className="flex items-center gap-1.5 bg-white dark:bg-slate-800 border border-indigo-300 dark:border-indigo-700 rounded-xl p-1">
+                                                                                <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-900 border border-indigo-300 dark:border-indigo-700 rounded-xl p-1">
                                                                                     <button
                                                                                         type="button"
                                                                                         onClick={() => updateEcomCartQty(inCart.id, -1)}
-                                                                                        className="w-6 h-6 rounded-lg bg-slate-100 dark:bg-slate-700 font-black text-xs"
+                                                                                        className="w-6 h-6 rounded-lg bg-slate-200 dark:bg-slate-700 font-black text-xs"
                                                                                     >
                                                                                         -
                                                                                     </button>
@@ -9283,6 +9460,7 @@
                                                                 );
                                                             })}
                                                         </div>
+
                                                         {(hasMoreStoreProducts || data.storeProducts.length >= storeProductsFetchLimit) && (
                                                             <button
                                                                 type="button"
@@ -9309,157 +9487,18 @@
                                                                 </span>
                                                             </button>
                                                         )}
-                                                        </div>
-                                                    );
-                                                })()}
-                                            </div>
-                                        )}
-                                    </div>
-                                )}
-
-                                {/* SUB-TAB 2: SAVED MATERIAL ORDERS & INVOICES */}
-                                {storeSubTab === 'orders' && (
-                                    <div className="bg-white dark:bg-slate-800 p-4 rounded-3xl border dark:border-slate-700 shadow-xs space-y-3">
-                                        <div className="flex justify-between items-center border-b dark:border-slate-700 pb-2.5">
-                                            <h3 className="font-black text-xs text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
-                                                <Icon name="clipboard-list" size={16} className="text-indigo-600 dark:text-indigo-400" />
-                                                <span>{lang === 'ar' ? 'سجل المواد المطلوبة وطلبيات المتجر' : 'Required Materials & Store Orders'}</span>
-                                            </h3>
-                                            <button
-                                                type="button"
-                                                onClick={() => checkoutEcomCart(selectedShowroom || sortedStoresWithDist[0] || null)}
-                                                className="px-3 py-1.5 bg-indigo-600 text-white rounded-xl text-[10px] font-black flex items-center gap-1 active:scale-95"
-                                            >
-                                                <Icon name="plus" size={12} />
-                                                <span>{lang === 'ar' ? 'كتابة طلبية جديدة' : 'New Order'}</span>
-                                            </button>
-                                        </div>
-
-                                        {(data.storeOrders || []).length === 0 ? (
-                                            <div className="text-center py-8 space-y-2">
-                                                <p className="text-xs text-slate-400 font-bold">
-                                                    {lang === 'ar'
-                                                        ? 'لا توجد طلبيات محفوظة بعد. اختر منتجات من المعرض أو اضغط "كتابة طلبية جديدة"'
-                                                        : 'No orders yet. Add products from a showroom or tap New Order'}
-                                                </p>
-                                            </div>
-                                        ) : (
-                                            <div className="space-y-2.5">
-                                                {[...(data.storeOrders || [])]
-                                                    .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))
-                                                    .slice(0, storeOrderLimit)
-                                                    .map(ord => {
-                                                        const projObj = data.projects.find(p => p.id === ord.projectId);
-                                                        const storeObj = effectiveStoresList.find(s => s.id === ord.storeId) || { name: ord.storeName, phone: ord.storePhone };
-                                                        const waPhone = formatWhatsAppPhone(ord.storePhone || storeObj?.phone);
-                                                        const waText = formatWhatsAppOrderText(storeObj, ord.items, projObj || { title: ord.projectTitle });
-
-                                                        return (
-                                                            <div key={ord.id} className="bg-slate-50 dark:bg-slate-900 p-3.5 rounded-2xl border border-slate-200/80 dark:border-slate-700 space-y-2">
-                                                                <div className="flex justify-between items-start gap-2">
-                                                                    <div>
-                                                                        <div className="flex flex-wrap items-center gap-1.5">
-                                                                            <span className="font-black text-xs text-indigo-600 dark:text-indigo-400">
-                                                                                🏪 {ord.storeName}
-                                                                            </span>
-                                                                            {ord.distText && (
-                                                                                <span className="text-[9px] font-black px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400">
-                                                                                    📍 {ord.distText}
-                                                                                </span>
-                                                                            )}
-                                                                        </div>
-                                                                        <p className="text-[10px] text-slate-400 font-bold mt-0.5">
-                                                                            {ord.projectTitle ? `🏗️ ${ord.projectTitle} • ` : ''}{ord.date}
-                                                                        </p>
-                                                                    </div>
-
-                                                                    <div className="flex items-center gap-1.5">
-                                                                        <span className={`text-[9px] font-black px-2 py-0.5 rounded-lg ${ord.status === 'purchased' ? 'bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300' : 'bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300'}`}>
-                                                                            {ord.status === 'purchased'
-                                                                                ? (lang === 'ar' ? `تم الشراء (${fmtMoney(ord.cost, lang)}) ✓` : `Purchased ✓`)
-                                                                                : (lang === 'ar' ? 'قائمة مواد مطلوبة 📝' : 'Required List 📝')}
-                                                                        </span>
-                                                                        <button
-                                                                            type="button"
-                                                                            onClick={() => db.collection('store_orders').doc(ord.id).delete()}
-                                                                            className="p-1 text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-900/20 rounded-lg"
-                                                                        >
-                                                                            <Icon name="trash-2" size={14} />
-                                                                        </button>
-                                                                    </div>
-                                                                </div>
-
-                                                                <div className="bg-white dark:bg-slate-800 p-2.5 rounded-xl border border-slate-200/60 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 leading-relaxed">
-                                                                    {ord.items}
-                                                                </div>
-
-                                                                <div className="flex flex-wrap gap-1.5 pt-1">
-                                                                    {waPhone && (
-                                                                        <a
-                                                                            href={`https://wa.me/${waPhone}?text=${encodeURIComponent(waText)}`}
-                                                                            target="_blank"
-                                                                            onClick={() => {
-                                                                                haptic(15);
-                                                                                if (!ord.sentViaWhatsApp) {
-                                                                                    const calcQty = ord.totalQty || (ord.orderDetails || []).reduce((s, x) => s + (Number(x.qty) || 1), 0) || 1;
-                                                                                    db.collection('store_orders').doc(ord.id).update({
-                                                                                        sentViaWhatsApp: true,
-                                                                                        whatsappSentAt: Date.now(),
-                                                                                        totalQty: calcQty
-                                                                                    }).catch(() => {});
-                                                                                }
-                                                                            }}
-                                                                            className="flex-1 min-w-[120px] py-2 px-3 bg-emerald-600 text-white rounded-xl text-[10px] font-black flex items-center justify-center gap-1.5 active:scale-95 shadow-xs"
-                                                                        >
-                                                                            <Icon name="message-circle" size={13} />
-                                                                            <span>{ord.sentViaWhatsApp ? (lang === 'ar' ? 'تم الإرسال واتساب ✓ (إعادة إرسال)' : 'Sent via WhatsApp ✓') : (lang === 'ar' ? 'إرسال الطلبية للمعرض واتساب' : 'Send via WhatsApp')}</span>
-                                                                        </a>
-                                                                    )}
-                                                                    <button
-                                                                        type="button"
-                                                                        onClick={() => copyToClipboard(waText, () => addToast(lang === 'ar' ? 'تم نسخ قائمة المواد المطلوبة ✓' : 'Copied ✓'))}
-                                                                        className="py-2 px-3 bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-xl text-[10px] font-black flex items-center justify-center gap-1 active:scale-95"
-                                                                    >
-                                                                        <Icon name="copy" size={13} />
-                                                                        <span>{lang === 'ar' ? 'نسخ القائمة' : 'Copy List'}</span>
-                                                                    </button>
-                                                                    {ord.status !== 'purchased' && (
-                                                                        <button
-                                                                            type="button"
-                                                                            onClick={() => convertOrderToExpense(ord)}
-                                                                            className="flex-1 min-w-[130px] py-2 px-3 bg-rose-500 text-white rounded-xl text-[10px] font-black flex items-center justify-center gap-1 active:scale-95 shadow-xs"
-                                                                        >
-                                                                            <Icon name="shopping-bag" size={13} />
-                                                                            <span>{lang === 'ar' ? 'اعتماد كفاتورة شراء بالسجل المالي' : 'Record as Expense'}</span>
-                                                                        </button>
-                                                                    )}
-                                                                </div>
-                                                            </div>
-                                                        );
-                                                    })}
-                                                {(data.storeOrders || []).length > storeOrderLimit && (
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => { haptic(); setStoreOrderLimit(l => l + 20); }}
-                                                        className="w-full py-2.5 bg-slate-100 dark:bg-slate-700/80 text-indigo-600 dark:text-indigo-300 rounded-2xl text-xs font-black flex items-center justify-center gap-1.5 active:scale-95"
-                                                    >
-                                                        <span>⬇️</span>
-                                                        <span>
-                                                            {lang === 'ar'
-                                                                ? `عرض المزيد من الطلبيات (${(data.storeOrders || []).length - storeOrderLimit} متبقية)`
-                                                                : `Load More Orders (${(data.storeOrders || []).length - storeOrderLimit} remaining)`}
-                                                        </span>
-                                                    </button>
+                                                    </div>
                                                 )}
                                             </div>
-                                        )}
-                                    </div>
-                                )}
+                                        </div>
+                                    );
+                                })()}
 
-                                {/* SINGLE UNIFIED CART BAR (Strictly Locked to One Showroom) */}
+                                {/* STICKY FLOATING CART BAR (Always Visible Above Bottom Nav When Cart Has Items) */}
                                 {ecomCart.length > 0 && (() => {
                                     const firstCartStoreId = ecomCart[0]?.storeId;
                                     const cartStore = (firstCartStoreId && sortedStoresWithDist.find(s => s.id === firstCartStoreId))
+                                        || openedShowroom
                                         || selectedShowroom
                                         || sortedStoresWithDist[0]
                                         || null;
@@ -9470,72 +9509,69 @@
                                         )}`
                                         : null;
                                     return (
-                                        <div className="w-full bg-slate-900 dark:bg-indigo-950 text-white p-3.5 rounded-3xl shadow-xl border border-indigo-400/30 flex flex-col gap-2.5 animate-enter">
-                                            <div className="flex items-center justify-between gap-2">
-                                                <div className="min-w-0">
-                                                    <div className="flex flex-wrap items-center gap-1.5">
+                                        <div className="fixed left-3 right-3 z-40 fab-above-dock max-w-xl mx-auto no-print">
+                                            <div className="bg-slate-900 dark:bg-indigo-950 text-white p-3 rounded-3xl shadow-2xl border border-indigo-400/40 flex flex-col gap-2 animate-enter">
+                                                <div className="flex items-center justify-between gap-2">
+                                                    <div className="min-w-0 flex items-center gap-1.5 flex-wrap">
                                                         <span className="px-2 py-0.5 rounded-full bg-amber-400 text-slate-950 font-black text-[10px]">
-                                                            🛒 {ecomCartSummary.totalQty} {lang === 'ar' ? 'مواد بالسلة' : 'items'}
+                                                            🛒 {ecomCartSummary.totalQty} {lang === 'ar' ? 'مواد' : 'items'}
                                                         </span>
                                                         {cartStore && (
-                                                            <span className="text-[10px] font-black px-2 py-0.5 rounded-lg bg-emerald-500/25 text-emerald-200 border border-emerald-400/30">
-                                                                🏪 {cartStore.name}
+                                                            <span className="text-[10px] font-black text-emerald-300 truncate max-w-[140px]">
+                                                                {cartStore.name}
                                                             </span>
                                                         )}
                                                         <span className="font-black text-xs text-amber-300 dir-ltr">
                                                             {ecomCartSummary.totalCost.toLocaleString('en-US')} {lang === 'ar' ? 'د.ع' : 'IQD'}
                                                         </span>
                                                     </div>
-                                                    <p className="text-[10px] text-slate-300 font-bold truncate mt-1">
-                                                        {ecomCart.map(i => `${i.name}${i.colorCode ? ` [${i.colorCode}]` : ''} (${i.qty})`).join(' • ')}
-                                                    </p>
-                                                </div>
-                                                <button
-                                                    type="button"
-                                                    onClick={() => { haptic(); setEcomCart([]); }}
-                                                    className="p-2 rounded-xl bg-white/10 text-rose-300 hover:bg-white/20 active:scale-95 shrink-0"
-                                                    title="إفراغ السلة"
-                                                >
-                                                    <Icon name="trash-2" size={14} />
-                                                </button>
-                                            </div>
-
-                                            <div className="grid grid-cols-2 gap-2">
-                                                {waUrl ? (
-                                                    <a
-                                                        href={waUrl}
-                                                        target="_blank"
-                                                        onClick={() => {
-                                                            haptic(15);
-                                                            executeStorePurchaseToSite({
-                                                                targetProjObj: activeRefProject || selectedProject,
-                                                                chosenStoreObj: cartStore,
-                                                                sentViaWhatsApp: true
-                                                            });
-                                                        }}
-                                                        className="py-2.5 px-3 bg-gradient-to-r from-emerald-500 to-green-600 text-white rounded-2xl font-black text-xs flex items-center justify-center gap-1.5 shadow-lg active:scale-95"
-                                                    >
-                                                        <Icon name="message-circle" size={15} />
-                                                        <span className="truncate">{lang === 'ar' ? `إرسال واتساب لـ (${cartStore?.name || 'المعرض'})` : 'Send via WhatsApp'}</span>
-                                                    </a>
-                                                ) : (
                                                     <button
                                                         type="button"
-                                                        onClick={() => executeStorePurchaseToSite({ targetProjObj: activeRefProject || selectedProject, chosenStoreObj: cartStore, sentViaWhatsApp: false })}
-                                                        className="py-2.5 px-3 bg-gradient-to-r from-emerald-500 to-teal-500 text-white rounded-2xl font-black text-xs flex items-center justify-center gap-1.5 shadow-lg active:scale-95"
+                                                        onClick={() => { haptic(); setEcomCart([]); }}
+                                                        className="p-1.5 rounded-xl bg-white/10 text-rose-300 hover:bg-white/20 active:scale-95 shrink-0"
+                                                        title="إفراغ السلة"
                                                     >
-                                                        <Icon name="check" size={15} />
-                                                        <span className="truncate">{lang === 'ar' ? `اعتماد لـ (${activeRefProject?.title || 'الموقع'})` : 'Add to Site'}</span>
+                                                        <Icon name="trash-2" size={14} />
                                                     </button>
-                                                )}
-                                                <button
-                                                    type="button"
-                                                    onClick={() => checkoutEcomCart(cartStore)}
-                                                    className="py-2.5 px-3 bg-gradient-to-r from-amber-400 to-amber-500 text-slate-950 rounded-2xl font-black text-xs flex items-center justify-center gap-1.5 shadow-lg active:scale-95"
-                                                >
-                                                    <Icon name="clipboard-list" size={15} />
-                                                    <span className="truncate">{lang === 'ar' ? 'مراجعة الفاتورة والدفع' : 'Review Invoice'}</span>
-                                                </button>
+                                                </div>
+
+                                                <div className="grid grid-cols-2 gap-2">
+                                                    {waUrl ? (
+                                                        <a
+                                                            href={waUrl}
+                                                            target="_blank"
+                                                            onClick={() => {
+                                                                haptic(15);
+                                                                executeStorePurchaseToSite({
+                                                                    targetProjObj: activeRefProject || selectedProject,
+                                                                    chosenStoreObj: cartStore,
+                                                                    sentViaWhatsApp: true
+                                                                });
+                                                            }}
+                                                            className="py-2 px-3 bg-gradient-to-r from-emerald-500 to-green-600 text-white rounded-2xl font-black text-[11px] flex items-center justify-center gap-1.5 shadow-md active:scale-95"
+                                                        >
+                                                            <Icon name="message-circle" size={14} />
+                                                            <span className="truncate">{lang === 'ar' ? 'إرسال واتساب' : 'WhatsApp'}</span>
+                                                        </a>
+                                                    ) : (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => executeStorePurchaseToSite({ targetProjObj: activeRefProject || selectedProject, chosenStoreObj: cartStore, sentViaWhatsApp: false })}
+                                                            className="py-2 px-3 bg-gradient-to-r from-emerald-500 to-teal-500 text-white rounded-2xl font-black text-[11px] flex items-center justify-center gap-1.5 shadow-md active:scale-95"
+                                                        >
+                                                            <Icon name="check" size={14} />
+                                                            <span className="truncate">{lang === 'ar' ? 'اعتماد للموقع' : 'Confirm'}</span>
+                                                        </button>
+                                                    )}
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => checkoutEcomCart(cartStore)}
+                                                        className="py-2 px-3 bg-amber-400 text-slate-950 rounded-2xl font-black text-[11px] flex items-center justify-center gap-1.5 shadow-md active:scale-95"
+                                                    >
+                                                        <Icon name="clipboard-list" size={14} />
+                                                        <span className="truncate">{lang === 'ar' ? 'مراجعة الفاتورة' : 'Review Order'}</span>
+                                                    </button>
+                                                </div>
                                             </div>
                                         </div>
                                     );
@@ -10426,6 +10462,7 @@
                     {speedDialOpen && (
                         <div className="fixed inset-0 bg-black/40 backdrop-blur-xs z-40 no-print" onClick={() => setSpeedDialOpen(false)}></div>
                     )}
+                    {!(view === 'stores' && ecomCart.length > 0) && (
                     <div className={`fixed fab-above-dock ${lang === 'ar' ? 'left-4' : 'right-4'} z-50 flex flex-col items-end gap-2 no-print`}>
                         {speedDialOpen && (
                             <div className="flex flex-col gap-2 mb-1 animate-enter">
@@ -10487,6 +10524,7 @@
                             <Icon name={speedDialOpen ? 'plus' : 'zap'} size={22} />
                         </button>
                     </div>
+                    )}
 
                     {/* Defined Sculpted Floating Bottom Navigation Bar */}
                     <div className="nav-dock-wrapper no-print">
@@ -12993,6 +13031,7 @@
             const [workerHistoryLimit, setWorkerHistoryLimit] = useState(90);
             const workerWatchUntilRef = useRef(0);
             const lastSyncedMotionStateRef = useRef('');
+            const lastSyncedMotionAtRef = useRef(0);
             const forceSyncStepsRef = useRef(null);
             const seenWorkerNotifKeysRef = useRef(new Set());
             const workerNotifInitRef = useRef(false);
@@ -13000,6 +13039,15 @@
                 try {
                     if (window.AndroidApp && typeof window.AndroidApp.hasNotificationPermission === 'function') {
                         return Boolean(window.AndroidApp.hasNotificationPermission());
+                    }
+                } catch (e) {}
+                return true;
+            });
+            const [workerMotionPermGranted, setWorkerMotionPermGranted] = useState(() => {
+                try {
+                    if (window.AndroidApp && (window.AndroidApp.getWorkerStepsForId || window.AndroidApp.getWorkerSteps)) {
+                        const m = readNativeStepMetrics(worker?.id || '');
+                        if (typeof m.permissionGranted === 'boolean') return m.permissionGranted;
                     }
                 } catch (e) {}
                 return true;
@@ -13024,6 +13072,10 @@
                         }
                         if (window.AndroidApp && typeof window.AndroidApp.isBatteryOptimizationIgnored === 'function') {
                             setWorkerBatteryOptIgnored(Boolean(window.AndroidApp.isBatteryOptimizationIgnored()));
+                        }
+                        if (window.AndroidApp && (window.AndroidApp.getWorkerStepsForId || window.AndroidApp.getWorkerSteps)) {
+                            const m = readNativeStepMetrics(worker?.id || '');
+                            if (typeof m.permissionGranted === 'boolean') setWorkerMotionPermGranted(m.permissionGranted);
                         }
                     } catch (e) {}
                 };
@@ -13057,6 +13109,7 @@
                                     resetNativeStepMetrics(worker.id);
                                     lastSyncedStepsRef.current = 0;
                                     lastSyncedActiveMinRef.current = 0;
+                                    lastSyncedMotionAtRef.current = 0;
                                 }
                             }
                             const nextWatchUntil = Number(td.watchUntil || 0);
@@ -13889,18 +13942,26 @@
                     const lastStepAt = Math.max(Number(m.lastStepAt || 0), Number(tA?.lastStepAt || 0));
                     const lastMotionAt = Math.max(Number(m.lastMotionAt || 0), lastStepAt, Number(tA?.lastMotionAt || 0));
                     const recentSteps10m = Math.max(0, parseInt(m.recentSteps10m, 10) || 0);
-                    const motionState = m.motionState || (lastMotionAt > 0 && (nowMs - lastMotionAt) <= 600000 ? 'active' : 'idle');
+                    const motionState = m.motionState || (lastMotionAt > 0 && (nowMs - lastMotionAt) <= 840000 ? 'active' : 'idle');
                     const motionStateChanged = Boolean(lastSyncedMotionStateRef.current && lastSyncedMotionStateRef.current !== motionState);
+                    const firstMotionDetected = lastMotionAt > 0 && lastSyncedMotionAtRef.current === 0;
+                    const hasNewMotion = lastMotionAt > lastSyncedMotionAtRef.current;
                     const isTurboWatched = workerWatchUntilRef.current > nowMs;
+                    if (typeof m.permissionGranted === 'boolean') {
+                        setWorkerMotionPermGranted(prev => (prev === m.permissionGranted ? prev : m.permissionGranted));
+                    }
 
-                    // Ultra-Eco Free-Tier + Turbo Adaptive Sync (cuts daily worker writes by ~90% -> ~22-28 writes/day = ~800-1,000 free active workers/day!):
-                    // - Ultra-Eco Mode (default): instant on geofence/state change, or >=350 steps (>=8m), or 16-min heartbeat (safely inside 22m offline window)
+                    // Ultra-Eco Free-Tier + Precision Motion Keep-Alive + Turbo Adaptive Sync:
+                    // - Ultra-Eco Mode (default): instant on first motion / geofence / state change,
+                    //   >=35 steps or >=2 active min (min 2m gap), 7-min keep-alive while actively moving
+                    //   (guarantees zero false-idle inside 14m window!), or 16-min quiet heartbeat when stationary.
                     // - Turbo Mode (contractor activated 5-min Live Radar): every 40 steps or 45s -> full real-time accuracy!
                     const shouldWriteCloud = isTurboWatched
                         ? (
                             forceSync ||
                             inBoundsChanged ||
                             motionStateChanged ||
+                            firstMotionDetected ||
                             stepDelta >= 40 ||
                             elapsedSinceSync >= 45000
                         )
@@ -13908,8 +13969,10 @@
                             forceSync ||
                             inBoundsChanged ||
                             motionStateChanged ||
-                            (stepDelta >= 100 && elapsedSinceSync >= 180000) ||
-                            (activeMinDelta >= 4 && elapsedSinceSync >= 180000) ||
+                            firstMotionDetected ||
+                            (stepDelta >= 35 && elapsedSinceSync >= 120000) ||
+                            (activeMinDelta >= 2 && elapsedSinceSync >= 120000) ||
+                            (hasNewMotion && elapsedSinceSync >= 420000) ||
                             elapsedSinceSync >= 960000
                         );
 
@@ -13917,6 +13980,7 @@
                         lastSyncedStepsRef.current = currentSteps;
                         lastSyncedActiveMinRef.current = currentActiveMin;
                         lastSyncedMotionStateRef.current = motionState;
+                        if (lastMotionAt > 0) lastSyncedMotionAtRef.current = lastMotionAt;
                         if (currentInBounds !== null) lastSyncedInBoundsRef.current = currentInBounds;
                         lastCloudSyncTime = nowMs;
 
@@ -13935,6 +13999,9 @@
                             todayEffortDate: todayStr(),
                             todayStepEngineV2: true,
                             sensorConnected: true,
+                            ...(typeof m.permissionGranted === 'boolean' ? { sensorPermissionGranted: m.permissionGranted } : {}),
+                            ...(m.sensorSource ? { sensorSource: String(m.sensorSource) } : {}),
+                            ...(typeof m.sensorActive === 'boolean' ? { sensorActive: m.sensorActive } : {}),
                             sensorUpdatedAt: nowMs,
                             lastHeartbeatAt: nowMs,
                             lastStepAt,
@@ -14483,6 +14550,32 @@
                     <main className="flex-1 overflow-y-auto p-4 pb-20 space-y-4 relative">
                         {workerSyncing && d.atts.length === 0 && allProjects.length === 0 && (
                             <SkeletonList count={3} variant="card" />
+                        )}
+                        {!workerMotionPermGranted && (
+                            <div className="bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700 p-3 rounded-2xl flex items-center justify-between gap-2.5 shadow-xs">
+                                <div className="min-w-0">
+                                    <p className="font-black text-xs text-amber-900 dark:text-amber-200">
+                                        🏃 {lang === 'ar' ? 'صلاحية "النشاط البدني" غير مفعّلة' : 'Activity Recognition permission disabled'}
+                                    </p>
+                                    <p className="text-[10px] font-bold text-amber-700 dark:text-amber-300 mt-0.5 leading-snug">
+                                        {lang === 'ar' ? 'فعّلها لضمان دقة تسجيل نشاطك بالموقع أثناء إغلاق الشاشة.' : 'Enable it for accurate on-site shift tracking while screen is locked.'}
+                                    </p>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        haptic();
+                                        try {
+                                            if (window.AndroidApp && typeof window.AndroidApp.requestActivityPermission === 'function') {
+                                                window.AndroidApp.requestActivityPermission();
+                                            }
+                                        } catch (e) {}
+                                    }}
+                                    className="px-3 py-2 rounded-xl bg-amber-600 text-white font-black text-[11px] shrink-0 active:scale-95 shadow-xs"
+                                >
+                                    {lang === 'ar' ? 'تفعيل الآن' : 'Enable'}
+                                </button>
+                            </div>
                         )}
                         {!workerNotifEnabled && (
                             <div className="bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700 p-3 rounded-2xl flex items-center justify-between gap-2.5 shadow-xs">
@@ -15055,6 +15148,15 @@
                     Notification.requestPermission();
                 }
             }, []);
+
+            useEffect(() => {
+                if (mode === 'login') return;
+                return AlOstaBackStack.register('auth_submode', 85, () => {
+                    setPendingCodeWorker(null);
+                    setMode('login');
+                    return true;
+                });
+            }, [mode]);
 
             useEffect(() => {
                 if (lockUntil <= Date.now()) {
@@ -16192,10 +16294,65 @@
                 }
             };
 
+            const exitStoreView = () => {
+                setStore(null);
+                setProducts([]);
+                setError('');
+                setEntryInput('');
+                setResolvedKey('');
+                try {
+                    if (window.history && window.history.replaceState) {
+                        window.history.replaceState({}, document.title, window.location.pathname || '/');
+                    }
+                } catch (e) {}
+            };
+
+            const portalBackRef = useRef({});
+            portalBackRef.current = {
+                prodModalOpen: Boolean(prodModal?.open),
+                contactModalOpen: Boolean(contactModalOpen),
+                hasStore: Boolean(store),
+                exitStoreView,
+                onExit
+            };
+
+            useEffect(() => {
+                return AlOstaBackStack.register('store_owner_portal', 85, () => {
+                    const st = portalBackRef.current;
+                    if (st.prodModalOpen) {
+                        setProdModal({ open: false, item: null });
+                        return true;
+                    }
+                    if (st.contactModalOpen) {
+                        setContactModalOpen(false);
+                        return true;
+                    }
+                    if (st.hasStore) {
+                        st.exitStoreView();
+                        return true;
+                    }
+                    if (st.onExit) {
+                        st.onExit();
+                        return true;
+                    }
+                    return false;
+                });
+            }, []);
+
             if (!resolvedKey || error) {
                 return (
                     <div className="app-height overflow-y-auto app-surface-bg flex items-center justify-start auth-scroll-shell p-4" style={{ direction: 'rtl' }}>
                         <div className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 p-6 rounded-3xl max-w-sm w-full shadow-2xl space-y-4 text-center my-auto animate-enter">
+                            {onExit && (
+                                <div className="flex justify-start">
+                                    <ProminentBackButton
+                                        onClick={onExit}
+                                        label="رجوع للرئيسية"
+                                        lang="ar"
+                                        variant="primary"
+                                    />
+                                </div>
+                            )}
                             <div className="w-16 h-16 rounded-2xl bg-amber-100 dark:bg-amber-950/60 text-amber-600 mx-auto flex items-center justify-center text-3xl">
                                 🏪
                             </div>
@@ -16261,10 +16418,18 @@
                     <div className="bg-gradient-to-l from-indigo-900 via-indigo-950 to-slate-900 text-white p-5 shadow-xl border-b border-indigo-500/20">
                         <div className="max-w-4xl mx-auto space-y-3">
                             <div className="flex flex-wrap items-center justify-between gap-2">
-                                <span className="inline-flex items-center gap-1.5 text-[11px] font-black bg-emerald-500/20 text-emerald-300 border border-emerald-400/30 px-3 py-1 rounded-full">
-                                    <span>🏪</span>
-                                    <span>بوابة صاحب المعرض لإدارة المنتجات والأسعار</span>
-                                </span>
+                                <div className="flex items-center gap-2 flex-wrap">
+                                    <ProminentBackButton
+                                        onClick={exitStoreView}
+                                        label="رجوع"
+                                        lang="ar"
+                                        variant="darkBanner"
+                                    />
+                                    <span className="inline-flex items-center gap-1.5 text-[11px] font-black bg-emerald-500/20 text-emerald-300 border border-emerald-400/30 px-3 py-1 rounded-full">
+                                        <span>🏪</span>
+                                        <span>بوابة صاحب المعرض</span>
+                                    </span>
+                                </div>
                                 <div className="flex items-center gap-2">
                                     <button
                                         type="button"
@@ -16276,18 +16441,7 @@
                                     </button>
                                     <button
                                         type="button"
-                                        onClick={() => {
-                                            setStore(null);
-                                            setProducts([]);
-                                            setError('');
-                                            setEntryInput('');
-                                            setResolvedKey('');
-                                            try {
-                                                if (window.history && window.history.replaceState) {
-                                                    window.history.replaceState({}, document.title, window.location.pathname || '/');
-                                                }
-                                            } catch (e) {}
-                                        }}
+                                        onClick={exitStoreView}
                                         className="bg-rose-500/20 text-rose-200 px-3 py-1.5 rounded-xl font-black text-xs flex items-center gap-1"
                                     >
                                         <Icon name="log-out" size={13} />
@@ -17133,6 +17287,14 @@
                     return Boolean(window.IS_IOS_DEVICE);
                 }
             });
+
+            useEffect(() => {
+                if (!showGuide) return;
+                return AlOstaBackStack.register('ios_install_guide', 105, () => {
+                    setShowGuide(false);
+                    return true;
+                });
+            }, [showGuide]);
 
             useEffect(() => {
                 window.__showIosInstallGuide = () => {

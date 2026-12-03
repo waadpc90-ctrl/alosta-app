@@ -6,8 +6,8 @@
     'use strict';
 
     const HEARTBEAT_OFFLINE_MS = 22 * 60 * 1000;   // 22 min without heartbeat (comfortably above 16-min Ultra-Eco heartbeat) -> phone closed / offline
-    const MOTION_IDLE_MS = 10 * 60 * 1000;          // 10 min without steps or work motion -> idle / break
-    const SHIFT_WARMUP_GRACE_MS = 12 * 60 * 1000;   // 12 min grace right after clock-in before flagging idle
+    const MOTION_IDLE_MS = 14 * 60 * 1000;          // 14 min without steps or work motion (comfortably above 7-min active Eco sync) -> idle / break
+    const SHIFT_WARMUP_GRACE_MS = 14 * 60 * 1000;   // 14 min grace right after clock-in before flagging idle
 
     const STATIONARY_TRADE_KEYWORDS = [
         'صباغ', 'صبغ', 'دهان', 'جبس', 'جبسم', 'كهرب', 'صحية', 'سباك',
@@ -264,8 +264,16 @@
         }
 
         // 3) Check motion / step recency to distinguish actively working vs idle/sitting
+        // Uses worker-clock relative delta when heartbeat is fresh to eliminate false idle from phone clock skew
         if (lastMotionAt > 0) {
-            const msSinceMotion = Math.max(0, nowMs - lastMotionAt);
+            const workerIdleAtHeartbeatMs = lastHeartbeatAt >= lastMotionAt
+                ? Math.max(0, lastHeartbeatAt - lastMotionAt)
+                : 0;
+            const wallMsSinceMotion = Math.max(0, nowMs - lastMotionAt);
+            const msSinceMotion = (workerIdleAtHeartbeatMs <= 3 * 60 * 1000 && msSinceHeartbeat <= MOTION_IDLE_MS)
+                ? workerIdleAtHeartbeatMs
+                : wallMsSinceMotion;
+
             if (msSinceMotion > MOTION_IDLE_MS) {
                 const idleMin = Math.max(1, Math.floor(msSinceMotion / 60000));
                 return {
@@ -305,6 +313,31 @@
                 recentSteps10m,
                 pillClass: 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700',
                 textClass: 'text-emerald-600 dark:text-emerald-400'
+            };
+        }
+
+        // 3b) Honest sensor/permission diagnostic: never falsely accuse worker of "no motion" if ACTIVITY_RECOGNITION is denied
+        const sensorPermDenied = sameDayWorker && worker.sensorPermissionGranted === false;
+        const sensorUnavailable = sameDayWorker && worker.sensorSource === 'none';
+        if (sensorPermDenied || sensorUnavailable) {
+            return {
+                code: 'idle',
+                sensorIssue: true,
+                dot: '⚠️',
+                shortLabel: lang === 'ar' ? 'صلاحية الحساس' : 'Sensor Permission',
+                title: sensorPermDenied
+                    ? (lang === 'ar'
+                        ? '⚠️ تعذّر قراءة الحركة — صلاحية "النشاط البدني" غير مفعّلة في هاتف العامل'
+                        : '⚠️ Motion unavailable — Activity Recognition permission denied on worker phone')
+                    : (lang === 'ar'
+                        ? '⚠️ تعذّر قراءة الحركة — حساس الخطوات غير متاح أو موقوف بتوفير البطارية'
+                        : '⚠️ Motion unavailable — step sensor inactive or restricted by battery saver'),
+                detail: lang === 'ar' ? 'اطلب من العامل تفعيل صلاحية النشاط البدني واستثناء البطارية للتطبيق' : 'Ask worker to enable Activity Recognition permission',
+                idleMinutes: Math.max(0, Math.floor(shiftElapsedMs / 60000)),
+                offlineMinutes: 0,
+                recentSteps10m: 0,
+                pillClass: 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-700',
+                textClass: 'text-amber-600 dark:text-amber-400'
             };
         }
 

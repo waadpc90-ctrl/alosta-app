@@ -213,15 +213,15 @@ test('4. AlOstaCrypto v3 produces unique random-salted hashes, verifies correctl
     assert.equal(C.sanitizeImageUrl('javascript:alert(1)'), '');
 });
 
-test('5. Slim index.html, static pre-compiled Tailwind CSS, Service Worker v1.0.35 Network-First, and synced root PWA files', () => {
+test('5. Slim index.html, static pre-compiled Tailwind CSS, Service Worker v1.0.40 Network-First, and synced root PWA files', () => {
     const assetHtml = fs.readFileSync(path.join(ROOT, 'app/src/main/assets/index.html'), 'utf8');
     const rootHtml = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
     assert.equal(assetHtml, rootHtml, 'Root index.html must match assets index.html');
     assert.ok(assetHtml.length < 40_000, `index.html should be slim (<40KB), got ${assetHtml.length} bytes`);
     assert.ok(!assetHtml.includes('id="app-jsx-bundle"'), 'Inert 1.1MB JSX bundle must be removed from index.html');
-    assert.ok(/const\s+APP_VERSION\s*=\s*"1\.0\.35";/.test(assetHtml), 'Gradle APP_VERSION 1.0.35 marker must exist');
-    assert.ok(assetHtml.includes('./vendor/app-tailwind.css?v=v1_0_35'), 'index.html must load pre-compiled app-tailwind.css');
-    assert.ok(assetHtml.includes('./vendor/app-compiled.js?v=v1_0_35'), 'index.html must load v1_0_35 app-compiled.js');
+    assert.ok(/const\s+APP_VERSION\s*=\s*"1\.0\.40";/.test(assetHtml), 'Gradle APP_VERSION 1.0.40 marker must exist');
+    assert.ok(assetHtml.includes('./vendor/app-tailwind.css?v=v1_0_40'), 'index.html must load pre-compiled app-tailwind.css');
+    assert.ok(assetHtml.includes('./vendor/app-compiled.js?v=v1_0_40'), 'index.html must load v1_0_40 app-compiled.js');
     assert.ok(!assetHtml.includes('tailwindcss.js'), 'Runtime tailwindcss.js script must be removed');
     assert.ok(assetHtml.includes('keepInputAboveKeyboard'), 'Precision keyboard guardian must exist in index.html');
     assert.ok(assetHtml.includes('__setNativeKbHeight'), 'Zero-flicker native IME bridge must exist in index.html');
@@ -235,8 +235,8 @@ test('5. Slim index.html, static pre-compiled Tailwind CSS, Service Worker v1.0.
     const sw = fs.readFileSync(path.join(ROOT, 'app/src/main/assets/sw.js'), 'utf8');
     const rootSw = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
     assert.equal(sw, rootSw, 'Root sw.js must match assets sw.js');
-    assert.ok(sw.includes('alosta-pwa-v1.0.35'));
-    assert.ok(sw.includes('./vendor/app-tailwind.css?v=v1_0_35'));
+    assert.ok(sw.includes('alosta-pwa-v1.0.40'));
+    assert.ok(sw.includes('./vendor/app-tailwind.css?v=v1_0_40'));
     assert.ok(sw.includes("url.includes('app-compiled.js')"), 'sw.js must use Network-First for app-compiled.js');
     assert.ok(sw.includes("url.includes('dashboard-compiled.js')"), 'sw.js must use Network-First for dashboard-compiled.js');
 
@@ -245,8 +245,12 @@ test('5. Slim index.html, static pre-compiled Tailwind CSS, Service Worker v1.0.
     assert.equal(assetDashHtml, rootDashHtml, 'Root dashboard.html must match assets dashboard.html');
     const appCompiled = fs.readFileSync(path.join(ROOT, 'app/src/main/assets/vendor/app-compiled.js'), 'utf8');
     const dashCompiled = fs.readFileSync(path.join(ROOT, 'app/src/main/assets/vendor/dashboard-compiled.js'), 'utf8');
-    assert.ok(/APP_VERSION\s*=\s*"1\.0\.35"/.test(appCompiled), 'Compiled app-compiled.js MUST be updated to APP_VERSION 1.0.35');
-    assert.ok(/APP_VERSION\s*=\s*"1\.0\.35"/.test(dashCompiled), 'Compiled dashboard-compiled.js MUST be updated to APP_VERSION 1.0.35');
+    assert.ok(/APP_VERSION\s*=\s*"1\.0\.40"/.test(appCompiled), 'Compiled app-compiled.js MUST be updated to APP_VERSION 1.0.40');
+    assert.ok(/APP_VERSION\s*=\s*"1\.0\.40"/.test(dashCompiled), 'Compiled dashboard-compiled.js MUST be updated to APP_VERSION 1.0.40');
+    assert.ok(/[a-zA-Z_$][\w$]*\?React\.createElement\(MainStatsCard,/.test(appCompiled), 'MainStatsCard must ONLY render inside selectedProject view');
+    assert.ok(appCompiled.includes('fab-above-dock max-w-xl mx-auto no-print'), 'Sticky floating cart bar must be wired in Store');
+    assert.ok(!appCompiled.includes('تسريع الإشعارات والدفع اللحظي المجاني'), 'Instant Push settings card must be removed from Main App');
+    assert.ok(dashCompiled.includes('حفظ وتعميم إعدادات التسريع والمفاتيح لجميع الهواتف'), 'Instant Push settings card & save button must exist in Dashboard');
     assert.ok(fs.existsSync(path.join(ROOT, 'vendor/dashboard-compiled.js')), 'vendor/dashboard-compiled.js must exist');
     const assetEntries = fs.readdirSync(path.join(ROOT, 'app/src/main/assets'));
     assert.ok(!assetEntries.some((f) => /\.(apk|zip)$/i.test(f)), 'app/src/main/assets MUST NEVER contain .apk or .zip binaries');
@@ -255,7 +259,7 @@ test('5. Slim index.html, static pre-compiled Tailwind CSS, Service Worker v1.0.
 test('6. Portal server, Kotlin modularization, telemetry isolation, pagination, and worker rating UI are wired', () => {
     // Portal server checks
     const serverSrc = fs.readFileSync(path.join(ROOT, 'portal-server.js'), 'utf8');
-    assert.ok(serverSrc.includes("const PORTAL_VERSION = '1.0.35'"), 'portal-server.js must be v1.0.35');
+    assert.ok(serverSrc.includes("const PORTAL_VERSION = '1.0.40'"), 'portal-server.js must be v1.0.40');
     assert.ok(serverSrc.includes('waadpc90-ctrl.github.io/alosta-app'), 'portal-server.js must point to active alosta-app GitHub Pages repo');
     assert.ok(serverSrc.includes('FIREBASE_ADMIN_TOKEN'), 'portal-server.js must gate Firestore PATCH with admin token');
     assert.ok(!serverSrc.includes("'Access-Control-Allow-Origin': '*'"), 'Wildcard CORS must be removed from portal-server.js');
@@ -269,8 +273,10 @@ test('6. Portal server, Kotlin modularization, telemetry isolation, pagination, 
     assert.ok(mainKt.split('\n').length < 1300, 'MainActivity.kt should be slimmed well below 1300 lines');
     assert.ok(!mainKt.includes('WindowInsets.safeDrawing'), 'MainActivity.kt must NOT apply animated IME WindowInsets.safeDrawing to WebView');
     assert.ok(mainKt.includes('__setNativeKbHeight'), 'MainActivity.kt must forward exact IME height once via native bridge');
+    assert.ok(mainKt.includes('__alOstaHandleBack'), 'MainActivity.kt must delegate Android edge-swipe Back to JS AlOstaBackStack');
     assert.ok(mainKt.includes('localDbExecutor.execute'), 'saveLocalDb must run on background executor');
     assert.ok(mainKt.includes('BuildConfig.BUILD_TIMESTAMP_MS'), 'MainActivity must invalidate WebView cache per build timestamp');
+    assert.ok(mainKt.includes('requestActivityPermission'), 'MainActivity must expose requestActivityPermission bridge');
 
     const bgNotifierKt = fs.readFileSync(path.join(kotlinDir, 'AlOstaBackgroundNotifier.kt'), 'utf8');
     assert.ok(bgNotifierKt.includes('QUICK_FIRST_MIN_LATENCY_MS = 8L * 1000L'), 'Turbo 8s initial background notification check must exist');
@@ -278,7 +284,11 @@ test('6. Portal server, Kotlin modularization, telemetry isolation, pagination, 
 
     // App source architecture & UX checks
     const appSrc = fs.readFileSync(path.join(ROOT, 'src/app-source.jsx'), 'utf8');
-    assert.ok(appSrc.includes('const APP_VERSION = "1.0.35";'));
+    assert.ok(appSrc.includes('const APP_VERSION = "1.0.40";'));
+    assert.ok(appSrc.includes('window.__alOstaHandleBack = () => AlOstaBackStack.handleBack();'), 'Global AlOstaBackStack bridge must be exposed on window');
+    assert.ok(appSrc.includes('const ProminentBackButton ='), 'High-contrast ProminentBackButton component must exist');
+    assert.ok(appSrc.includes('const openShowroomDetail ='), '2-Level Store UX openShowroomDetail must exist');
+    assert.ok(appSrc.includes('const closeShowroomDetail ='), '2-Level Store UX closeShowroomDetail must exist');
     assert.ok(appSrc.includes('window.AlOstaInstantPush = AlOstaInstantPush;'), 'AlOstaInstantPush free multi-channel push accelerator must be wired');
     assert.ok(appSrc.includes("collection('worker_telemetry')"), 'Worker telemetry must use isolated collection');
     assert.ok(appSrc.includes('storeProductsFetchLimit'), 'Per-store product pagination must be wired');

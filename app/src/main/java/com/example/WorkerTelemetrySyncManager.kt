@@ -310,10 +310,10 @@ object WorkerTelemetrySyncManager {
         syncInFlight = true
         syncExecutor.execute {
             try {
-                // Allow a brief moment for hardware FIFO flush callbacks to land in WorkerStepTracker
-                if (force) {
-                    try { Thread.sleep(150L) } catch (_: InterruptedException) {}
-                }
+                // Always flush hardware FIFO and wait briefly so buffered steps/motion arrive before reading snapshot
+                WorkerStepTracker.flushHardwareSensor(appCtx)
+                try { Thread.sleep(200L) } catch (_: InterruptedException) {}
+                WorkerStepTracker.flushPendingDiskWrite(appCtx)
                 performSyncBlocking(appCtx, cfg, force)
             } catch (_: Exception) {
             } finally {
@@ -532,10 +532,13 @@ object WorkerTelemetrySyncManager {
             .put("todayEffortDate", JSONObject().put("stringValue", cfg.date))
             .put("todayStepEngineV2", JSONObject().put("booleanValue", true))
             .put("sensorConnected", JSONObject().put("booleanValue", sensorConnected))
+            .put("sensorPermissionGranted", JSONObject().put("booleanValue", snapshot.permissionGranted))
+            .put("sensorSource", JSONObject().put("stringValue", snapshot.sensorSource))
+            .put("sensorActive", JSONObject().put("booleanValue", snapshot.sensorActive))
             .put("sensorUpdatedAt", JSONObject().put("integerValue", nowMs.toString()))
             .put("lastHeartbeatAt", JSONObject().put("integerValue", nowMs.toString()))
             .put("lastStepAt", JSONObject().put("integerValue", snapshot.lastStepAt.toString()))
-            .put("lastMotionAt", JSONObject().put("integerValue", snapshot.lastMotionAt.toString()))
+            .put("lastMotionAt", JSONObject().put("integerValue", max(snapshot.lastMotionAt, snapshot.lastStepAt).toString()))
             .put("motionState", JSONObject().put("stringValue", motionState))
             .put("syncMode", JSONObject().put("stringValue", "native_bg"))
             .put("liveInBounds", JSONObject().put("booleanValue", liveInBounds))

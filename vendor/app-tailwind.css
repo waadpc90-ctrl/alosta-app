@@ -3,3 +3,4 @@
 .bg-indigo-600\/20{background-color:rgb(79 70 229 / 0.2);}
 .hover\:bg-indigo-600\/30:hover{background-color:rgb(79 70 229 / 0.3);}
 .dark .dark\:border-indigo-700,.border-indigo-700{border-color:rgb(67 56 202);}
+.pb-36{padding-bottom:9rem}

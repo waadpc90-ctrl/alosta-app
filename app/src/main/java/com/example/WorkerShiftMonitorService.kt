@@ -1,6 +1,7 @@
 package com.example
 
 import android.Manifest
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -14,6 +15,8 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -31,19 +34,84 @@ class WorkerShiftMonitorService : Service() {
     private val periodicRefreshRunnable = object : Runnable {
         override fun run() {
             if (!isRunning || currentWorkerId.isEmpty()) return
-            try {
-                WorkerStepTracker.ensureRegisteredIfTracking(applicationContext)
-                WorkerStepTracker.flushHardwareSensor(applicationContext)
-                WorkerStepTracker.flushPendingDiskWrite(applicationContext)
-                AlOstaLocationManager.ensureShiftTrackingIfActive(applicationContext)
-                WorkerGeofenceMonitor.checkLatestLocation(applicationContext)
-                WorkerTelemetrySyncManager.syncIfDue(applicationContext, force = false)
-                AlOstaBackgroundNotifier.triggerImmediateCheckAsync(applicationContext)
-                val manager = getSystemService(NotificationManager::class.java)
-                manager?.notify(NOTIFICATION_ID, buildShiftNotification())
-            } catch (_: Exception) {
-            }
+            runSensorFlushTick(forceTelemetrySync = false)
             mainHandler.postDelayed(this, REFRESH_INTERVAL_MS)
+        }
+    }
+
+    private fun runSensorFlushTick(forceTelemetrySync: Boolean) {
+        var wakeLock: PowerManager.WakeLock? = null
+        try {
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+            wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "AlOsta:ShiftSensorFlush")?.apply {
+                setReferenceCounted(false)
+                acquire(4_000L)
+            }
+        } catch (_: Exception) {
+        }
+        try {
+            WorkerStepTracker.refreshIfPermissionChanged(applicationContext)
+            WorkerStepTracker.ensureRegisteredIfTracking(applicationContext)
+            WorkerStepTracker.flushHardwareSensor(applicationContext)
+            WorkerStepTracker.flushPendingDiskWrite(applicationContext)
+            AlOstaLocationManager.ensureShiftTrackingIfActive(applicationContext)
+            WorkerGeofenceMonitor.checkLatestLocation(applicationContext)
+            WorkerTelemetrySyncManager.syncIfDue(applicationContext, force = forceTelemetrySync)
+            AlOstaBackgroundNotifier.triggerImmediateCheckAsync(applicationContext)
+            val manager = getSystemService(NotificationManager::class.java)
+            manager?.notify(NOTIFICATION_ID, buildShiftNotification())
+        } catch (_: Exception) {
+        } finally {
+            // Release after brief async flush settles if still held
+            val wl = wakeLock
+            if (wl != null) {
+                mainHandler.postDelayed({
+                    try {
+                        if (wl.isHeld) wl.release()
+                    } catch (_: Exception) {
+                    }
+                }, 1_200L)
+            }
+        }
+    }
+
+    private fun buildDozeTickPendingIntent(): PendingIntent {
+        val intent = Intent(applicationContext, WorkerShiftMonitorService::class.java).apply {
+            action = ACTION_PERIODIC_TICK
+            putExtra(EXTRA_WORKER_ID, currentWorkerId)
+        }
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        } else {
+            PendingIntent.FLAG_UPDATE_CURRENT
+        }
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            PendingIntent.getForegroundService(applicationContext, DOZE_ALARM_REQ_CODE, intent, flags)
+        } else {
+            PendingIntent.getService(applicationContext, DOZE_ALARM_REQ_CODE, intent, flags)
+        }
+    }
+
+    private fun scheduleNextDozeWakeTick() {
+        if (!isRunning || currentWorkerId.isEmpty()) return
+        try {
+            val am = getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+            val triggerAt = SystemClock.elapsedRealtime() + DOZE_FLUSH_INTERVAL_MS
+            val pi = buildDozeTickPendingIntent()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+            } else {
+                am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun cancelDozeWakeTick() {
+        try {
+            val am = getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+            am.cancel(buildDozeTickPendingIntent())
+        } catch (_: Exception) {
         }
     }
 
@@ -86,11 +154,8 @@ class WorkerShiftMonitorService : Service() {
             return START_NOT_STICKY
         }
 
-        WorkerStepTracker.ensureRegisteredIfTracking(applicationContext)
-        WorkerStepTracker.flushHardwareSensor(applicationContext)
-        AlOstaLocationManager.ensureShiftTrackingIfActive(applicationContext)
-        WorkerGeofenceMonitor.checkLatestLocation(applicationContext)
-        WorkerTelemetrySyncManager.syncIfDue(applicationContext, force = false)
+        runSensorFlushTick(forceTelemetrySync = (action == ACTION_PERIODIC_TICK))
+        scheduleNextDozeWakeTick()
         mainHandler.removeCallbacks(periodicRefreshRunnable)
         mainHandler.postDelayed(periodicRefreshRunnable, REFRESH_INTERVAL_MS)
         return START_STICKY
@@ -118,6 +183,7 @@ class WorkerShiftMonitorService : Service() {
 
     override fun onDestroy() {
         isRunning = false
+        cancelDozeWakeTick()
         mainHandler.removeCallbacks(periodicRefreshRunnable)
         WorkerStepTracker.flushPendingDiskWrite(applicationContext)
         if (WorkerTelemetrySyncManager.hasActiveShiftForToday(applicationContext)) {
@@ -128,6 +194,7 @@ class WorkerShiftMonitorService : Service() {
 
     private fun stopShiftService(clearPersistedConfigs: Boolean = true) {
         isRunning = false
+        cancelDozeWakeTick()
         currentWorkerId = ""
         mainHandler.removeCallbacks(periodicRefreshRunnable)
         WorkerStepTracker.flushPendingDiskWrite(applicationContext)
@@ -210,9 +277,12 @@ class WorkerShiftMonitorService : Service() {
     companion object {
         private const val CHANNEL_ID = "al_osta_shift_monitor"
         private const val NOTIFICATION_ID = 4102
+        private const val DOZE_ALARM_REQ_CODE = 4103
         private const val REFRESH_INTERVAL_MS = 30_000L
+        private const val DOZE_FLUSH_INTERVAL_MS = 3L * 60_000L
         const val ACTION_START_SHIFT = "com.example.action.START_SHIFT_MONITOR"
         const val ACTION_STOP_SHIFT = "com.example.action.STOP_SHIFT_MONITOR"
+        const val ACTION_PERIODIC_TICK = "com.example.action.SHIFT_DOZE_TICK"
         const val EXTRA_WORKER_ID = "extra_worker_id"
 
         @Volatile

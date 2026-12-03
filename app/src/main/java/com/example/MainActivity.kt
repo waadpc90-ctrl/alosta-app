@@ -174,6 +174,8 @@ open class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         isAppInForeground = true
+        WorkerStepTracker.refreshIfPermissionChanged(this)
+        WorkerStepTracker.flushHardwareSensor(this)
         AlOstaApkUpdater.onActivityResume(this)
     }
 
@@ -685,56 +687,43 @@ class AndroidAppBridge(
         isTrustedCallerOrigin() && !attendanceId.isNullOrBlank() && runCatching { WorkerGeofenceMonitor.wasAlertRecentlySent(context, attendanceId) }.getOrDefault(false)
 
     @JavascriptInterface
-    fun setStepTrackingState(enabled: Boolean, workerId: String) {
-        try {
-            WorkerStepTracker.setTrackingState(context, enabled, workerId)
-        } catch (_: Exception) {
+    fun setStepTrackingState(enabled: Boolean, workerId: String) { runCatching { WorkerStepTracker.setTrackingState(context, enabled, workerId) } }
+
+    @JavascriptInterface
+    fun setStepSiteBounds(inBounds: Boolean) { runCatching { WorkerStepTracker.setInSiteBounds(inBounds) } }
+
+    @JavascriptInterface
+    fun requestActivityPermission() {
+        if (!isTrustedCallerOrigin()) return
+        mainHandler.post {
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !WorkerStepTracker.hasActivityRecognitionPermission(context)) {
+                    val act = context as? android.app.Activity
+                    if (act != null && androidx.core.app.ActivityCompat.shouldShowRequestPermissionRationale(act, Manifest.permission.ACTIVITY_RECOGNITION)) {
+                        androidx.core.app.ActivityCompat.requestPermissions(act, arrayOf(Manifest.permission.ACTIVITY_RECOGNITION), 4109)
+                    } else {
+                        context.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    }
+                }
+            }
         }
     }
 
     @JavascriptInterface
-    fun setStepSiteBounds(inBounds: Boolean) {
-        try {
-            WorkerStepTracker.setInSiteBounds(inBounds)
-        } catch (_: Exception) {
-        }
-    }
+    fun getWorkerSteps(): String = runCatching { WorkerStepTracker.getStepMetricsJson(context) }
+        .getOrDefault("""{"steps":0,"distanceMeters":0,"calories":0,"effortScore":0,"effortStars":0,"sensorActive":false}""")
 
     @JavascriptInterface
-    fun getWorkerSteps(): String {
-        return try {
-            WorkerStepTracker.getStepMetricsJson(context)
-        } catch (e: Exception) {
-            """{"steps":0,"distanceMeters":0,"calories":0,"effortScore":0,"effortStars":0,"sensorActive":false}"""
-        }
-    }
+    fun getWorkerStepsForId(workerId: String): String = runCatching { WorkerStepTracker.getStepMetricsJson(context, workerId) }
+        .getOrDefault("""{"steps":0,"distanceMeters":0,"calories":0,"effortScore":0,"effortStars":0,"sensorActive":false}""")
 
     @JavascriptInterface
-    fun getWorkerStepsForId(workerId: String): String {
-        return try {
-            WorkerStepTracker.getStepMetricsJson(context, workerId)
-        } catch (e: Exception) {
-            """{"steps":0,"distanceMeters":0,"calories":0,"effortScore":0,"effortStars":0,"sensorActive":false}"""
-        }
-    }
+    fun resetDailySteps(): String = runCatching { WorkerStepTracker.resetTodaySteps(context) }
+        .getOrDefault("""{"steps":0,"distanceMeters":0,"calories":0,"effortScore":0,"effortStars":0,"sensorActive":false}""")
 
     @JavascriptInterface
-    fun resetDailySteps(): String {
-        return try {
-            WorkerStepTracker.resetTodaySteps(context)
-        } catch (e: Exception) {
-            """{"steps":0,"distanceMeters":0,"calories":0,"effortScore":0,"effortStars":0,"sensorActive":false}"""
-        }
-    }
-
-    @JavascriptInterface
-    fun resetDailyStepsForId(workerId: String): String {
-        return try {
-            WorkerStepTracker.resetTodaySteps(context, workerId)
-        } catch (e: Exception) {
-            """{"steps":0,"distanceMeters":0,"calories":0,"effortScore":0,"effortStars":0,"sensorActive":false}"""
-        }
-    }
+    fun resetDailyStepsForId(workerId: String): String = runCatching { WorkerStepTracker.resetTodaySteps(context, workerId) }
+        .getOrDefault("""{"steps":0,"distanceMeters":0,"calories":0,"effortScore":0,"effortStars":0,"sensorActive":false}""")
 
     @JavascriptInterface
     fun triggerHaptic() {
@@ -843,7 +832,7 @@ fun AlOstaAppScreen(
 ) {
     val context = LocalContext.current
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
-    var showExitDialog by rememberSaveable { mutableStateOf(false) }
+    var lastRootBackAtMs by remember { mutableStateOf(0L) }
     var isOnline by remember { mutableStateOf(checkIsOnline(context)) }
 
     // Pending geolocation callback from WebChromeClient when requesting Android runtime location permissions
@@ -932,10 +921,29 @@ fun AlOstaAppScreen(
 
     BackHandler {
         val wv = webViewRef
-        if (wv != null && wv.canGoBack()) {
-            wv.goBack()
+        if (wv != null) {
+            wv.evaluateJavascript("(function(){try{return window.__alOstaHandleBack?Boolean(window.__alOstaHandleBack()):false;}catch(e){return false;}})()") { raw ->
+                val handledByApp = raw?.trim()?.equals("true", ignoreCase = true) == true
+                if (!handledByApp) {
+                    if (wv.canGoBack()) {
+                        wv.goBack()
+                    } else {
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        if (now - lastRootBackAtMs < 2400L) {
+                            onExitApp()
+                        } else {
+                            lastRootBackAtMs = now
+                            android.widget.Toast.makeText(
+                                context,
+                                "اسحب أو اضغط رجوع مرة أخرى للخروج من التطبيق",
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                }
+            }
         } else {
-            showExitDialog = true
+            onExitApp()
         }
     }
 
@@ -1206,44 +1214,6 @@ fun AlOstaAppScreen(
                 )
             }
         }
-    }
-
-    if (showExitDialog) {
-        AlertDialog(
-            onDismissRequest = { showExitDialog = false },
-            title = {
-                Text(
-                    text = stringResource(R.string.exit_confirm_title),
-                    fontWeight = FontWeight.Bold
-                )
-            },
-            text = {
-                Text(text = stringResource(R.string.exit_confirm_message))
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showExitDialog = false
-                        onExitApp()
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFFE11D48),
-                        contentColor = Color.White
-                    ),
-                    modifier = Modifier.testTag("confirm_exit_button")
-                ) {
-                    Text(text = stringResource(R.string.yes))
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { showExitDialog = false },
-                    modifier = Modifier.testTag("cancel_exit_button")
-                ) {
-                    Text(text = stringResource(R.string.cancel))
-                }
-            }
-        )
     }
 }
 

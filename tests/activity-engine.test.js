@@ -295,6 +295,65 @@ test('matchWorkerAcrossProjects detects newly added project site and prioritizes
     assert.ok(pinMatch.byId['proj_legacy_obj_with_pin'].rawDist > 10000, 'Legacy object with !3d!4d in url must resolve exact pin instead of stale @ viewport lat/lng');
 });
 
+test('Precision activity engine eliminates false-idle from clock skew, Eco cadence, and denied motion permission', () => {
+    const today = '2026-12-03';
+    const now = new Date('2026-12-03T11:00:00Z').getTime();
+    const shiftStart = now - 60 * 60 * 1000;
+
+    // 1. Worker moving 11 min ago (within 14-min Eco-aligned threshold) stays active
+    const ecoActive = ActivityEngine.classifyWorkerLiveStatus({
+        worker: {
+            id: 'w_eco',
+            todayEffortDate: today,
+            lastHeartbeatAt: now - 6 * 60 * 1000,
+            lastMotionAt: now - 11 * 60 * 1000,
+            liveInBounds: true
+        },
+        todayRec: { workerId: 'w_eco', date: today, status: 'full', timeIn: shiftStart },
+        nowMs: now,
+        todayDate: today,
+        lang: 'ar'
+    });
+    assert.equal(ecoActive.code, 'active');
+
+    // 2. Worker whose phone clock is 10 minutes slow while actively moving right before heartbeat stays active
+    const skewedActive = ActivityEngine.classifyWorkerLiveStatus({
+        worker: {
+            id: 'w_skew',
+            todayEffortDate: today,
+            lastHeartbeatAt: now - 10 * 60 * 1000,
+            lastMotionAt: now - 11 * 60 * 1000,
+            liveInBounds: true
+        },
+        todayRec: { workerId: 'w_skew', date: today, status: 'full', timeIn: shiftStart },
+        nowMs: now,
+        todayDate: today,
+        lang: 'ar'
+    });
+    assert.equal(skewedActive.code, 'active');
+
+    // 3. Denied ACTIVITY_RECOGNITION permission surfaces honest diagnostic instead of false "بدون حركة"
+    const permDenied = ActivityEngine.classifyWorkerLiveStatus({
+        worker: {
+            id: 'w_perm',
+            todayEffortDate: today,
+            lastHeartbeatAt: now - 2 * 60 * 1000,
+            lastMotionAt: 0,
+            sensorPermissionGranted: false,
+            sensorSource: 'accelerometer',
+            liveInBounds: true
+        },
+        todayRec: { workerId: 'w_perm', date: today, status: 'full', timeIn: shiftStart },
+        nowMs: now,
+        todayDate: today,
+        lang: 'ar'
+    });
+    assert.equal(permDenied.sensorIssue, true);
+    assert.ok(permDenied.title.includes('النشاط البدني'));
+    assert.ok(!permDenied.shortLabel.includes('بدون حركة'));
+});
+
+
 
 
 
