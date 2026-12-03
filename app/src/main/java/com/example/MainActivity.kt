@@ -57,7 +57,9 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -849,16 +851,10 @@ fun AlOstaAppScreen(
     var pendingGeoCallback by remember { mutableStateOf<GeolocationPermissions.Callback?>(null) }
     var filePathCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
 
-    val fileChooserLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
-    ) { uri: Uri? ->
+    val fileChooserLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         val cb = filePathCallback
         filePathCallback = null
-        if (uri != null) {
-            cb?.onReceiveValue(arrayOf(uri))
-        } else {
-            cb?.onReceiveValue(null)
-        }
+        cb?.onReceiveValue(if (uri != null) arrayOf(uri) else null)
     }
 
     var hasLocationPermission by remember {
@@ -868,20 +864,12 @@ fun AlOstaAppScreen(
         )
     }
 
-    val permissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestMultiplePermissions()
-    ) { results ->
-        val fineGranted = results[Manifest.permission.ACCESS_FINE_LOCATION] == true
-        val coarseGranted = results[Manifest.permission.ACCESS_COARSE_LOCATION] == true
-        val locationGranted = fineGranted || coarseGranted
-        if (locationGranted) {
-            hasLocationPermission = true
-        }
+    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
+        val locationGranted = results[Manifest.permission.ACCESS_FINE_LOCATION] == true || results[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        if (locationGranted) hasLocationPermission = true
         WorkerStepTracker.onPermissionUpdated(context)
-
-        pendingGeoCallback?.let { callback ->
-            val origin = pendingGeoOrigin ?: ""
-            callback.invoke(origin, locationGranted, false)
+        pendingGeoCallback?.let { cb ->
+            cb.invoke(pendingGeoOrigin ?: "", locationGranted, false)
             pendingGeoCallback = null
             pendingGeoOrigin = null
         }
@@ -951,10 +939,29 @@ fun AlOstaAppScreen(
         }
     }
 
+    // Zero-flicker native IME height bridge: keeps WebView native height static (zero onSizeChanged thrashing)
+    DisposableEffect(context) {
+        val decor = (context as? android.app.Activity)?.window?.decorView
+        var lastKbCssPx = -1
+        decor?.let { d ->
+            ViewCompat.setOnApplyWindowInsetsListener(d) { v, insets ->
+                val imeBottom = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+                val navBottom = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
+                val kbCssPx = Math.round((if (imeBottom > navBottom + 60) imeBottom - navBottom else 0) / context.resources.displayMetrics.density)
+                if (kbCssPx != lastKbCssPx) {
+                    lastKbCssPx = kbCssPx
+                    webViewRef?.evaluateJavascript("window.__setNativeKbHeight&&window.__setNativeKbHeight($kbCssPx);", null)
+                }
+                ViewCompat.onApplyWindowInsets(v, insets)
+            }
+        }
+        onDispose { decor?.let { ViewCompat.setOnApplyWindowInsetsListener(it, null) } }
+    }
+
     Surface(
         modifier = Modifier
             .fillMaxSize()
-            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))
             .testTag("al_osta_root"),
         color = MaterialTheme.colorScheme.background
     ) {

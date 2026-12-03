@@ -43,6 +43,8 @@ fun MyApplicationTheme(
     if (!view.isInEditMode) {
         SideEffect {
             val window = (view.context as? Activity)?.window ?: return@SideEffect
+            val bgColor = if (darkTheme) android.graphics.Color.parseColor("#070B14") else android.graphics.Color.parseColor("#EEF2FF")
+            window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(bgColor))
             val insetsController = WindowCompat.getInsetsController(window, view)
             insetsController.isAppearanceLightStatusBars = !darkTheme
             insetsController.isAppearanceLightNavigationBars = !darkTheme

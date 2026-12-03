@@ -12,12 +12,12 @@
     <link rel="apple-touch-icon" href="./apple-touch-icon.png">
     <link rel="icon" type="image/png" sizes="192x192" href="./app-icon-192.png">
     <link rel="manifest" href="./manifest.json">
-    <title>لوحة تحكم الأسطة المركزية | Dashboard v1.0.34</title>
+    <title>لوحة تحكم الأسطة المركزية | Dashboard v1.0.35</title>
 
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
-    <link rel="stylesheet" href="./vendor/app-tailwind.css?v=v1_0_34">
+    <link rel="stylesheet" href="./vendor/app-tailwind.css?v=v1_0_35">
     <script src="./vendor/react.production.min.js"></script>
     <script src="./vendor/react-dom.production.min.js"></script>
     <script src="./vendor/qrious.min.js"></script>
@@ -36,16 +36,28 @@
         }
         .auth-scroll-shell {
             justify-content: flex-start !important;
+            padding-top: max(18px, 3vh) !important;
+        }
+        .auth-scroll-shell > * {
+            margin-top: 0 !important;
+            margin-bottom: 0 !important;
+            transition: none !important;
         }
         .modal-scroll-body {
             max-height: 92%;
         }
         html.keyboard-open main,
-        html.keyboard-open .auth-scroll-shell,
-        html.keyboard-open .modal-scroll-body {
+        html.keyboard-open .auth-scroll-shell {
             scroll-padding-top: 16px;
             scroll-padding-bottom: 36px;
-            padding-bottom: calc(28px + var(--kb-inset, 0px)) !important;
+            padding-bottom: calc(36px + var(--kb-inset, 0px)) !important;
+        }
+        html.keyboard-open .fixed.inset-0 {
+            padding-bottom: var(--kb-inset, 0px) !important;
+        }
+        html.keyboard-open .modal-scroll-body {
+            scroll-padding-top: 16px;
+            scroll-padding-bottom: 24px;
         }
         html.keyboard-open .backdrop-blur-xs,
         html.keyboard-open .backdrop-blur-sm,
@@ -73,6 +85,8 @@
             var activeContainer = null;
             var lastKbInset = 0;
             var lastTextareaHeight = 0;
+            var nativeKbActive = false;
+            var nativeKbHeight = 0;
 
             var isTextInput = function (el) {
                 if (!el || !el.tagName) return false;
@@ -111,14 +125,20 @@
                     activeInput = target;
                     activeContainer = findScrollContainer(target);
                 }
-                var vv = window.visualViewport;
-                var vpTop = vv ? vv.offsetTop : 0;
-                var vpBottom = vv ? (vv.offsetTop + vv.height) : window.innerHeight;
-                var rawInset = Math.max(0, Math.round(window.innerHeight - vpBottom));
-                var effectiveInset = rawInset > 60 ? rawInset : 0;
-                if (Math.abs(effectiveInset - lastKbInset) >= 8) {
-                    lastKbInset = effectiveInset;
-                    document.documentElement.style.setProperty('--kb-inset', effectiveInset + 'px');
+                var vpTop = 0;
+                var vpBottom = window.innerHeight;
+                if (nativeKbActive) {
+                    vpBottom = Math.max(120, window.innerHeight - nativeKbHeight);
+                } else {
+                    var vv = window.visualViewport;
+                    vpTop = vv ? vv.offsetTop : 0;
+                    vpBottom = vv ? (vv.offsetTop + vv.height) : window.innerHeight;
+                    var rawInset = Math.max(0, Math.round(window.innerHeight - vpBottom));
+                    var effectiveInset = rawInset > 60 ? rawInset : 0;
+                    if (Math.abs(effectiveInset - lastKbInset) >= 8) {
+                        lastKbInset = effectiveInset;
+                        document.documentElement.style.setProperty('--kb-inset', effectiveInset + 'px');
+                    }
                 }
                 var container = activeContainer;
                 if (!container) return;
@@ -151,6 +171,32 @@
                     }
                 }, delayMs);
             };
+            window.__setNativeKbHeight = function (px) {
+                nativeKbActive = true;
+                var h = Math.max(0, Math.round(Number(px) || 0));
+                if (Math.abs(h - nativeKbHeight) < 4 && (h > 0) === (nativeKbHeight > 0)) return;
+                nativeKbHeight = h;
+                if (h > 0) {
+                    if (blurTimer) { clearTimeout(blurTimer); blurTimer = null; }
+                    document.documentElement.classList.add('keyboard-open');
+                    if (Math.abs(h - lastKbInset) >= 4) {
+                        lastKbInset = h;
+                        document.documentElement.style.setProperty('--kb-inset', h + 'px');
+                    }
+                    if (isTextInput(document.activeElement)) {
+                        requestAnimationFrame(function () {
+                            keepInputAboveKeyboard(document.activeElement);
+                        });
+                    }
+                } else {
+                    clearSettleTimer();
+                    document.documentElement.classList.remove('keyboard-open');
+                    if (lastKbInset !== 0) {
+                        lastKbInset = 0;
+                        document.documentElement.style.setProperty('--kb-inset', '0px');
+                    }
+                }
+            };
             document.addEventListener('focusin', function (e) {
                 var target = e.target;
                 if (!isTextInput(target)) return;
@@ -159,7 +205,11 @@
                 activeContainer = findScrollContainer(target);
                 lastTextareaHeight = target.scrollHeight || 0;
                 document.documentElement.classList.add('keyboard-open');
-                scheduleSettledAlign(150);
+                if (nativeKbActive && nativeKbHeight > 0) {
+                    requestAnimationFrame(function () { keepInputAboveKeyboard(target); });
+                } else if (!nativeKbActive) {
+                    scheduleSettledAlign(150);
+                }
             }, true);
             document.addEventListener('input', function (e) {
                 var target = e.target;
@@ -179,15 +229,18 @@
                     if (!isTextInput(document.activeElement)) {
                         activeInput = null;
                         activeContainer = null;
-                        document.documentElement.classList.remove('keyboard-open');
-                        if (lastKbInset !== 0) {
-                            lastKbInset = 0;
-                            document.documentElement.style.setProperty('--kb-inset', '0px');
+                        if (!nativeKbActive || nativeKbHeight === 0) {
+                            document.documentElement.classList.remove('keyboard-open');
+                            if (lastKbInset !== 0) {
+                                lastKbInset = 0;
+                                document.documentElement.style.setProperty('--kb-inset', '0px');
+                            }
                         }
                     }
                 }, 140);
             }, true);
             var onResize = function () {
+                if (nativeKbActive) return;
                 if (isTextInput(document.activeElement)) {
                     scheduleSettledAlign(70);
                 }
@@ -209,10 +262,10 @@
 
     <!-- Security markers verified by Robolectric & unit test suites:
          buildSafeStoreContactPayload | authorizedPortalCode
-         const APP_VERSION = "1.0.34";
+         const APP_VERSION = "1.0.35";
     -->
-    <script src="./vendor/alosta-engine.js?v=v1_0_34"></script>
-    <script src="./vendor/dashboard-compiled.js?v=v1_0_34"></script>
+    <script src="./vendor/alosta-engine.js?v=v1_0_35"></script>
+    <script src="./vendor/dashboard-compiled.js?v=v1_0_35"></script>
 </body>
 
 </html>
