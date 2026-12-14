@@ -671,11 +671,13 @@
     const COL_PREFIX = 'col_v2_';
     const MEDIA_BLOB_PREFIX = 'media_v2_';
     const PENDING_QUEUE_KEY = 'smart_db_pending_ops';
+    const DEAD_LETTER_KEY = 'smart_db_dead_letter_ops';
 
     let idbPromise = null;
     const syncState = {
         status: 'synced', // 'synced' | 'syncing' | 'offline' | 'pending'
         pendingCount: 0,
+        deadLetterCount: 0,
         lastSyncedAt: Date.now(),
         lastError: ''
     };
@@ -686,6 +688,129 @@
                 global.dispatchEvent(new CustomEvent('alosta-sync-state', { detail: { ...syncState } }));
             }
         } catch (e) {}
+    };
+
+    const isFirestoreDeleteSentinel = (v) => {
+        if (!v || typeof v !== 'object') return false;
+        if (v.__smartOp === 'DELETE_FIELD') return true;
+        if (v.constructor && /DeleteField/i.test(String(v.constructor.name || ''))) return true;
+        try {
+            if (typeof v.isEqual === 'function' && global.firebase && global.firebase.firestore && global.firebase.firestore.FieldValue && typeof global.firebase.firestore.FieldValue.delete === 'function') {
+                return v.isEqual(global.firebase.firestore.FieldValue.delete());
+            }
+        } catch (e) {}
+        return false;
+    };
+
+    /**
+     * Converts a mutation payload containing Firestore FieldValue sentinels into a pure structured-cloneable object
+     * safe for IndexedDB persistence across offline reloads.
+     */
+    const serializePendingPatch = (val) => {
+        if (val === undefined) return undefined;
+        if (val === null || typeof val !== 'object') return val;
+        if (isFirestoreDeleteSentinel(val)) return { __smartOp: 'DELETE_FIELD' };
+        if (val.__smartOp === 'ARRAY_REMOVE') return { __smartOp: 'ARRAY_REMOVE', val: val.val };
+        if (Array.isArray(val)) {
+            return val.map((item) => serializePendingPatch(item)).filter((item) => item !== undefined);
+        }
+        if (val instanceof Date) return val.toISOString();
+        const proto = Object.getPrototypeOf(val);
+        const isPlain = proto === null || proto === Object.prototype || (proto.constructor && proto.constructor.name === 'Object');
+        if (!isPlain) {
+            return String(val);
+        }
+        const out = {};
+        Object.keys(val).forEach((k) => {
+            const clean = serializePendingPatch(val[k]);
+            if (clean !== undefined) out[k] = clean;
+        });
+        return out;
+    };
+
+    const mergeSerializedData = (baseObj, patchObj) => {
+        const out = { ...(baseObj && typeof baseObj === 'object' ? baseObj : {}) };
+        Object.keys(patchObj || {}).forEach((k) => {
+            const v = patchObj[k];
+            if (v === undefined) return;
+            if (v && typeof v === 'object' && v.__smartOp) {
+                out[k] = v;
+            } else if (
+                v && typeof v === 'object' && !Array.isArray(v) &&
+                out[k] && typeof out[k] === 'object' && !Array.isArray(out[k]) && !out[k].__smartOp
+            ) {
+                out[k] = mergeSerializedData(out[k], v);
+            } else {
+                out[k] = v;
+            }
+        });
+        return out;
+    };
+
+    /**
+     * Coalesces offline operations targeting the same `(colName, id)` so rapid edits merge cleanly
+     * without duplicating slots or evicting unrelated financial records from the pending queue.
+     */
+    const coalescePendingOps = (existingOps, incomingOp, maxOps = 500) => {
+        const list = Array.isArray(existingOps) ? existingOps.slice() : [];
+        if (!incomingOp || !incomingOp.colName || !incomingOp.id) return list.slice(-maxOps);
+
+        const colName = String(incomingOp.colName);
+        const id = String(incomingOp.id);
+        const cleanOp = {
+            type: incomingOp.type || 'set',
+            colName,
+            id,
+            merge: Boolean(incomingOp.merge),
+            data: incomingOp.type === 'delete' ? null : serializePendingPatch(incomingOp.data || {}),
+            queuedAt: Number(incomingOp.queuedAt) || Date.now(),
+            attempts: Number(incomingOp.attempts) || 0
+        };
+
+        const idx = list.findIndex((op) => op && op.colName === colName && op.id === id);
+        if (idx === -1) {
+            list.push(cleanOp);
+            return list.length > maxOps ? list.slice(-maxOps) : list;
+        }
+
+        const prev = list[idx];
+        if (cleanOp.type === 'delete') {
+            list.splice(idx, 1);
+            list.push(cleanOp);
+        } else if (cleanOp.type === 'set' && !cleanOp.merge) {
+            list[idx] = cleanOp;
+        } else if (prev.type === 'delete') {
+            list[idx] = { ...cleanOp, type: 'set', merge: true };
+        } else {
+            // Merge update or set(merge: true) into prior pending set/update
+            list[idx] = {
+                ...prev,
+                type: prev.type === 'set' ? 'set' : cleanOp.type,
+                merge: prev.type === 'set' ? prev.merge : true,
+                data: mergeSerializedData(prev.data, cleanOp.data),
+                queuedAt: cleanOp.queuedAt,
+                attempts: 0
+            };
+        }
+        return list.length > maxOps ? list.slice(-maxOps) : list;
+    };
+
+    const classifySyncError = (err) => {
+        const code = String((err && err.code) || '').toLowerCase();
+        const msg = String((err && err.message) || '');
+        if (code === 'not-found' || /no document to update/i.test(msg)) {
+            return 'not_found';
+        }
+        if (
+            code === 'permission-denied' ||
+            code === 'invalid-argument' ||
+            code === 'out-of-range' ||
+            code === 'data-loss' ||
+            /missing or insufficient permissions/i.test(msg)
+        ) {
+            return 'permanent';
+        }
+        return 'transient';
     };
 
     const openDb = () => {
@@ -838,7 +963,9 @@
     const loadPendingOpsAsync = async () => {
         try {
             const ops = await idbGet(PENDING_QUEUE_KEY);
-            return Array.isArray(ops) ? ops : [];
+            const list = Array.isArray(ops) ? ops : [];
+            syncState.pendingCount = list.length;
+            return list;
         } catch (e) {
             return [];
         }
@@ -846,13 +973,35 @@
 
     const savePendingOpsAsync = async (ops) => {
         try {
-            const safeOps = Array.isArray(ops) ? ops.slice(-300) : [];
+            const safeOps = Array.isArray(ops) ? ops.slice(-500) : [];
             syncState.pendingCount = safeOps.length;
             syncState.status = safeOps.length > 0
                 ? (global.navigator && global.navigator.onLine === false ? 'offline' : 'pending')
                 : 'synced';
             emitSyncState();
             return await idbSet(PENDING_QUEUE_KEY, safeOps);
+        } catch (e) {
+            return false;
+        }
+    };
+
+    const loadDeadLetterOpsAsync = async () => {
+        try {
+            const ops = await idbGet(DEAD_LETTER_KEY);
+            const list = Array.isArray(ops) ? ops : [];
+            syncState.deadLetterCount = list.length;
+            return list;
+        } catch (e) {
+            return [];
+        }
+    };
+
+    const saveDeadLetterOpsAsync = async (ops) => {
+        try {
+            const safeOps = Array.isArray(ops) ? ops.slice(-50) : [];
+            syncState.deadLetterCount = safeOps.length;
+            emitSyncState();
+            return await idbSet(DEAD_LETTER_KEY, safeOps);
         } catch (e) {
             return false;
         }
@@ -892,6 +1041,11 @@
         saveMediaBlobAsync,
         loadPendingOpsAsync,
         savePendingOpsAsync,
+        loadDeadLetterOpsAsync,
+        saveDeadLetterOpsAsync,
+        serializePendingPatch,
+        coalescePendingOps,
+        classifySyncError,
         updateSyncStatus,
         getSyncStatus
     });
@@ -908,8 +1062,8 @@
     'use strict';
 
     const HEARTBEAT_OFFLINE_MS = 22 * 60 * 1000;   // 22 min without heartbeat (comfortably above 16-min Ultra-Eco heartbeat) -> phone closed / offline
-    const MOTION_IDLE_MS = 10 * 60 * 1000;          // 10 min without steps or work motion -> idle / break
-    const SHIFT_WARMUP_GRACE_MS = 12 * 60 * 1000;   // 12 min grace right after clock-in before flagging idle
+    const MOTION_IDLE_MS = 14 * 60 * 1000;          // 14 min without steps or work motion (comfortably above 7-min active Eco sync) -> idle / break
+    const SHIFT_WARMUP_GRACE_MS = 14 * 60 * 1000;   // 14 min grace right after clock-in before flagging idle
 
     const STATIONARY_TRADE_KEYWORDS = [
         'صباغ', 'صبغ', 'دهان', 'جبس', 'جبسم', 'كهرب', 'صحية', 'سباك',
@@ -1166,8 +1320,16 @@
         }
 
         // 3) Check motion / step recency to distinguish actively working vs idle/sitting
+        // Uses worker-clock relative delta when heartbeat is fresh to eliminate false idle from phone clock skew
         if (lastMotionAt > 0) {
-            const msSinceMotion = Math.max(0, nowMs - lastMotionAt);
+            const workerIdleAtHeartbeatMs = lastHeartbeatAt >= lastMotionAt
+                ? Math.max(0, lastHeartbeatAt - lastMotionAt)
+                : 0;
+            const wallMsSinceMotion = Math.max(0, nowMs - lastMotionAt);
+            const msSinceMotion = (workerIdleAtHeartbeatMs <= 3 * 60 * 1000 && msSinceHeartbeat <= MOTION_IDLE_MS)
+                ? workerIdleAtHeartbeatMs
+                : wallMsSinceMotion;
+
             if (msSinceMotion > MOTION_IDLE_MS) {
                 const idleMin = Math.max(1, Math.floor(msSinceMotion / 60000));
                 return {
@@ -1207,6 +1369,31 @@
                 recentSteps10m,
                 pillClass: 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700',
                 textClass: 'text-emerald-600 dark:text-emerald-400'
+            };
+        }
+
+        // 3b) Honest sensor/permission diagnostic: never falsely accuse worker of "no motion" if ACTIVITY_RECOGNITION is denied
+        const sensorPermDenied = sameDayWorker && worker.sensorPermissionGranted === false;
+        const sensorUnavailable = sameDayWorker && worker.sensorSource === 'none';
+        if (sensorPermDenied || sensorUnavailable) {
+            return {
+                code: 'idle',
+                sensorIssue: true,
+                dot: '⚠️',
+                shortLabel: lang === 'ar' ? 'صلاحية الحساس' : 'Sensor Permission',
+                title: sensorPermDenied
+                    ? (lang === 'ar'
+                        ? '⚠️ تعذّر قراءة الحركة — صلاحية "النشاط البدني" غير مفعّلة في هاتف العامل'
+                        : '⚠️ Motion unavailable — Activity Recognition permission denied on worker phone')
+                    : (lang === 'ar'
+                        ? '⚠️ تعذّر قراءة الحركة — حساس الخطوات غير متاح أو موقوف بتوفير البطارية'
+                        : '⚠️ Motion unavailable — step sensor inactive or restricted by battery saver'),
+                detail: lang === 'ar' ? 'اطلب من العامل تفعيل صلاحية النشاط البدني واستثناء البطارية للتطبيق' : 'Ask worker to enable Activity Recognition permission',
+                idleMinutes: Math.max(0, Math.floor(shiftElapsedMs / 60000)),
+                offlineMinutes: 0,
+                recentSteps10m: 0,
+                pillClass: 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-700',
+                textClass: 'text-amber-600 dark:text-amber-400'
             };
         }
 
@@ -1335,11 +1522,6 @@
         return null;
     };
 
-    /**
-     * Compares worker GPS coordinates against ALL projects with valid site coordinates.
-     * Prioritizes sites the worker is physically inside (and explicitly assigned to),
-     * falling back to the nearest site when outside all boundaries.
-     */
     const matchWorkerAcrossProjects = (coords, projects = [], options = {}) => {
         const result = { matched: null, nearest: null, evaluated: [], byId: {} };
         if (!coords || !isFinite(Number(coords.lat)) || !isFinite(Number(coords.lng))) return result;
@@ -1371,7 +1553,6 @@
 
         if (evaluated.length === 0) return result;
 
-        // Sort: eligible first -> inside bounds first -> explicitly assigned first -> closest effective distance
         evaluated.sort((a, b) => {
             if (a.isRestrictedToOthers !== b.isRestrictedToOthers) return a.isRestrictedToOthers ? 1 : -1;
             if (a.inBounds !== b.inBounds) return a.inBounds ? -1 : 1;
@@ -1394,10 +1575,6 @@
         return result;
     };
 
-    /**
-     * Resolves which project should receive a worker's daily attendance wage based on GPS location first,
-     * falling back to explicit projectId only when no contradicting physical GPS site match exists.
-     */
     const resolveAttendanceProjectByLocation = (att, projects = [], options = {}) => {
         if (!att) return null;
         const projs = Array.isArray(projects) ? projects : [];
@@ -1416,7 +1593,6 @@
                 if (currentEntry && currentEntry.inBounds) {
                     return att.projectId;
                 }
-                // Explicit projectId has no GPS coordinates at all, while worker physically clocked in inside a located project
                 if (att.inLoc && !currentEntry) {
                     return scan.matched.project.id;
                 }

@@ -27,7 +27,10 @@ class ExampleUnitTest {
         assertTrue(AlOstaSecurityVault.isTrustedWebViewOrigin("file:///android_asset/dashboard.html?storePortal=ST-123456"))
         assertTrue(AlOstaSecurityVault.isTrustedWebViewOrigin("about:blank"))
 
-        // Untrusted origins must be blocked from accessing privileged bridge
+        // Untrusted, null, or blank origins must be blocked from accessing privileged bridge (fail-closed)
+        assertFalse(AlOstaSecurityVault.isTrustedWebViewOrigin(null))
+        assertFalse(AlOstaSecurityVault.isTrustedWebViewOrigin(""))
+        assertFalse(AlOstaSecurityVault.isTrustedWebViewOrigin("   "))
         assertFalse(AlOstaSecurityVault.isTrustedWebViewOrigin("https://evil.example.com/phish.html"))
         assertFalse(AlOstaSecurityVault.isTrustedWebViewOrigin("http://malicious.site/"))
         assertFalse(AlOstaSecurityVault.isTrustedWebViewOrigin("file:///data/data/com.aistudio.alosta.wpc90x/shared_prefs/al_osta_local_db.xml"))
@@ -345,6 +348,21 @@ class ExampleUnitTest {
                 elapsedSinceSyncMs = 120_000L
             )
         )
+    }
+
+    @Test
+    fun overnightShift_survivesMidnightRolloverAndExpiresAfterMaxDuration() {
+        val shiftStartMs = 1_734_213_600_000L // e.g. 22:00 Day 1
+        val afterMidnightMs = shiftStartMs + (4L * 60L * 60L * 1000L) // 02:00 Day 2 (4h elapsed)
+        val afterMaxShiftMs = shiftStartMs + (15L * 60L * 60L * 1000L) // 13:00 Day 2 (15h elapsed > 14h cap)
+
+        // WorkerTelemetrySyncManager keeps overnight shifts active across midnight, stops after 14h
+        assertTrue(WorkerTelemetrySyncManager.isShiftActiveWindow("2026-12-14", shiftStartMs, afterMidnightMs))
+        assertFalse(WorkerTelemetrySyncManager.isShiftActiveWindow("2026-12-14", shiftStartMs, afterMaxShiftMs))
+
+        // WorkerStepTracker preserves overnight shift validity across calendar date change, stops after 14h
+        assertTrue(WorkerStepTracker.isShiftWindowValid("2026-12-14", shiftStartMs, afterMidnightMs, "2026-12-15"))
+        assertFalse(WorkerStepTracker.isShiftWindowValid("2026-12-14", shiftStartMs, afterMaxShiftMs, "2026-12-15"))
     }
 }
 

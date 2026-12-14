@@ -234,25 +234,26 @@ class AndroidAppBridge(
 
     private fun isTrustedCallerOrigin(): Boolean {
         return try {
-            val wv = webViewProvider() ?: return true
+            val wv = webViewProvider() ?: return false
             if (Looper.myLooper() == Looper.getMainLooper()) {
                 AlOstaSecurityVault.isTrustedWebViewOrigin(wv.url)
             } else {
-                var trusted = true
+                var trusted = false
                 val latch = java.util.concurrent.CountDownLatch(1)
                 mainHandler.post {
                     try {
                         trusted = AlOstaSecurityVault.isTrustedWebViewOrigin(wv.url)
                     } catch (_: Exception) {
+                        trusted = false
                     } finally {
                         latch.countDown()
                     }
                 }
-                latch.await(800, java.util.concurrent.TimeUnit.MILLISECONDS)
-                trusted
+                val completed = latch.await(800, java.util.concurrent.TimeUnit.MILLISECONDS)
+                completed && trusted
             }
         } catch (_: Exception) {
-            true
+            false
         }
     }
 
@@ -1044,7 +1045,7 @@ fun AlOstaAppScreen(
                             ViewCompat.setOnApplyWindowInsetsListener(this) { _, _ -> WindowInsetsCompat.CONSUMED }
                             setBackgroundColor(android.graphics.Color.parseColor("#EEF2FF"))
                             CookieManager.getInstance().setAcceptCookie(true)
-                            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                            CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
 
                             settings.apply {
                                 javaScriptEnabled = true
@@ -1054,7 +1055,7 @@ fun AlOstaAppScreen(
                                 useWideViewPort = true
                                 loadWithOverviewMode = true
                                 setGeolocationEnabled(true)
-                                allowFileAccess = true
+                                allowFileAccess = false
                                 allowContentAccess = true
                                 @Suppress("DEPRECATION")
                                 allowFileAccessFromFileURLs = false

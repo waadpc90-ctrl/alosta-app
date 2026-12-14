@@ -36,8 +36,12 @@ service cloud.firestore {
 
     function isPlatformAdmin() {
       return isAuthenticated() &&
+             exists(/databases/$(database)/documents/settings/dashboard_auth) &&
              exists(/databases/$(database)/documents/platform_admins/$(request.auth.uid)) &&
-             get(/databases/$(database)/documents/platform_admins/$(request.auth.uid)).data.active == true;
+             get(/databases/$(database)/documents/platform_admins/$(request.auth.uid)).data.active == true &&
+             ('adminProofVerifierHex' in get(/databases/$(database)/documents/settings/dashboard_auth).data) &&
+             get(/databases/$(database)/documents/platform_admins/$(request.auth.uid)).data.verifierEpoch ==
+               get(/databases/$(database)/documents/settings/dashboard_auth).data.adminProofVerifierHex;
     }
 
     function doesNotModifyProtectedPlanFields() {
@@ -47,10 +51,36 @@ service cloud.firestore {
       ]);
     }
 
-    // Platform Admin UID registry (written on Dashboard unlock)
+    function hasNoProtectedPlanFieldsOnCreate() {
+      return request.resource.data.get('isPro', false) != true &&
+             request.resource.data.get('isVerifiedPro', false) != true &&
+             request.resource.data.get('isVipStore', false) != true &&
+             !('subscriptionExpiresAt' in request.resource.data) &&
+             !('subscriptionPlanType' in request.resource.data) &&
+             !('subscriptionPlanLabel' in request.resource.data);
+    }
+
+    function isVerifiedAdminProof() {
+      let authDoc = get(/databases/$(database)/documents/settings/dashboard_auth).data;
+      return ('adminProofVerifierHex' in authDoc) &&
+             authDoc.adminProofVerifierHex is string &&
+             authDoc.adminProofVerifierHex.size() == 64 &&
+             request.resource.data.adminProof is string &&
+             request.resource.data.adminProof.size() >= 16 &&
+             request.resource.data.verifierEpoch == authDoc.adminProofVerifierHex &&
+             hashing.sha256(request.resource.data.adminProof.toUtf8()).toHexString().lower() == authDoc.adminProofVerifierHex;
+    }
+
+    // Platform Admin UID registry: strictly requires server-verified SHA-256 proof + matching verifierEpoch.
+    // Rotating the Dashboard password rotates adminProofVerifierHex, instantly revoking all prior admin sessions.
     match /platform_admins/{adminUid} {
       allow read: if isAuthenticated() && request.auth.uid == adminUid;
-      allow create, update: if isAuthenticated() && request.auth.uid == adminUid && isValidPayloadSize();
+      allow create, update: if isAuthenticated() &&
+                               request.auth.uid == adminUid &&
+                               isValidPayloadSize() &&
+                               request.resource.data.active == true &&
+                               exists(/databases/$(database)/documents/settings/dashboard_auth) &&
+                               isVerifiedAdminProof();
       allow delete: if false;
     }
 
@@ -63,13 +93,28 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Dashboard admin authentication hash (never readable by unauthenticated public; cannot be deleted)
-    match /settings/dashboard_auth {
+    // Non-secret Dashboard initialization state & salt (never stores password hashes or verifiers)
+    match /settings/dashboard_state {
       allow read: if isAuthenticated();
+      allow create, update: if isPlatformAdmin() &&
+                               isValidPayloadSize() &&
+                               !('passwordHash' in request.resource.data) &&
+                               !('adminProofVerifierHex' in request.resource.data);
+      allow delete: if false;
+    }
+
+    // Dashboard admin authentication verifier (strictly readable only by verified Platform Admin)
+    match /settings/dashboard_auth {
+      allow read: if isPlatformAdmin();
       allow create: if isAuthenticated() &&
                        !exists(/databases/$(database)/documents/settings/dashboard_auth) &&
-                       isValidPayloadSize();
-      allow update: if isPlatformAdmin() && isValidPayloadSize();
+                       isValidPayloadSize() &&
+                       request.resource.data.adminProofVerifierHex is string &&
+                       request.resource.data.adminProofVerifierHex.size() == 64;
+      allow update: if isPlatformAdmin() &&
+                       isValidPayloadSize() &&
+                       request.resource.data.adminProofVerifierHex is string &&
+                       request.resource.data.adminProofVerifierHex.size() == 64;
       allow delete: if false;
     }
 
@@ -95,14 +140,14 @@ service cloud.firestore {
       allow read: if isAuthenticated();
       allow create: if isAuthenticated() &&
                        isValidPayloadSize() &&
-                       (isPlatformAdmin() || (request.resource.data.isPro != true && request.resource.data.isVerifiedPro != true));
+                       (isPlatformAdmin() || hasNoProtectedPlanFieldsOnCreate());
       allow update: if isAuthenticated() &&
                        isValidPayloadSize() &&
                        (isPlatformAdmin() || doesNotModifyProtectedPlanFields());
       allow delete: if isPlatformAdmin();
     }
 
-    // Worker profiles: lightweight profile & market card (blocks non-admin self-verification)
+    // Worker profiles: lightweight profile & market card (blocks non-admin Pro/verified/rating forgery)
     match /workers/{workerId} {
       allow read: if isAuthenticated();
       allow create: if isAuthenticated() &&
@@ -111,7 +156,11 @@ service cloud.firestore {
                        hasValidNonNegNumber('contractorWage') &&
                        hasValidNonNegNumber('marketWage') &&
                        hasValidBoundedNumber('ratingScore', 0, 6) &&
-                       (isPlatformAdmin() || request.resource.data.isVerifiedPro != true);
+                       (isPlatformAdmin() || (
+                         hasNoProtectedPlanFieldsOnCreate() &&
+                         request.resource.data.get('ratingScore', 0) == 0 &&
+                         request.resource.data.get('ratingCount', 0) == 0
+                       ));
       allow update: if isAuthenticated() &&
                        isValidPayloadSize() &&
                        hasValidNonNegNumber('wage') &&

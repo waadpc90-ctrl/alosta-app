@@ -17,7 +17,7 @@
             if (l) l.style.display = 'none';
         })();
 
-        const APP_VERSION = "1.0.42";
+        const APP_VERSION = "1.0.44";
         const { useState, useEffect, useMemo, useRef } = React;
 
         const firebaseConfig = {
@@ -419,9 +419,13 @@
                 };
             };
 
+            const sha256Hex = (str) => bytesToHex(sha256Bytes(utf8ToBytes(str)));
+
             return {
                 ENCRYPTED_MASK,
                 constantTimeEqual,
+                randomHex,
+                sha256Hex,
                 hashPassword,
                 hashPasswordV3,
                 verifyPassword,
@@ -2672,6 +2676,7 @@
             // Platform Admin Authentication Gate (protects Dashboard from unauthorized access)
             const [dashAuthState, setDashAuthState] = useState('checking'); // checking | setup | locked | unlocked
             const [dashAuthDoc, setDashAuthDoc] = useState(null);
+            const [dashProofSalt, setDashProofSalt] = useState('');
             const [dashAuthPass, setDashAuthPass] = useState('');
             const [dashAuthConfirm, setDashAuthConfirm] = useState('');
             const [dashAuthErr, setDashAuthErr] = useState('');
@@ -2936,21 +2941,36 @@
                 }, 4000);
             };
 
-            const registerPlatformAdminUid = async () => {
+            const buildAdminProofPack = (rawPassword, existingSalt = '') => {
+                const salt = (existingSalt && /^[0-9a-fA-F]{16,64}$/.test(existingSalt))
+                    ? existingSalt.toLowerCase()
+                    : AlOstaCrypto.randomHex(16);
+                const adminProof = AlOstaCrypto.hashPasswordV3(rawPassword, salt, 2048);
+                const adminProofVerifierHex = AlOstaCrypto.sha256Hex(adminProof).toLowerCase();
+                return { proofSalt: salt, adminProof, adminProofVerifierHex };
+            };
+
+            const generateSecureNtfyPrefix = () => `alosta_sec_${AlOstaCrypto.randomHex(12)}`;
+
+            const registerPlatformAdminUid = async (adminProof = '', verifierEpoch = '', throwOnError = false) => {
                 try {
                     const uid = (window.firebase && firebase.auth && firebase.auth().currentUser)
                         ? firebase.auth().currentUser.uid
                         : (window.AlOstaSecurityGuard ? await window.AlOstaSecurityGuard.ensureFirebaseAuthUid() : null);
                     if (uid) {
-                        await db.collection('platform_admins').doc(uid).set({
+                        const payload = {
                             active: true,
                             role: 'platform_admin',
                             lastUnlockAt: new Date().toISOString()
-                        }, { merge: true });
+                        };
+                        if (adminProof) payload.adminProof = adminProof;
+                        if (verifierEpoch) payload.verifierEpoch = verifierEpoch;
+                        await db.collection('platform_admins').doc(uid).set(payload, { merge: true });
                         try { sessionStorage.setItem('alosta_dash_unlock_uid', uid); } catch (e) {}
                     }
                     return uid;
                 } catch (e) {
+                    if (throwOnError) throw e;
                     return null;
                 }
             };
@@ -2971,19 +2991,46 @@
                 setDashAuthBusy(true);
                 setDashAuthErr('');
                 try {
-                    const uid = await registerPlatformAdminUid();
+                    const uid = (window.firebase && firebase.auth && firebase.auth().currentUser)
+                        ? firebase.auth().currentUser.uid
+                        : (window.AlOstaSecurityGuard ? await window.AlOstaSecurityGuard.ensureFirebaseAuthUid() : null);
                     const creds = AlOstaCrypto.buildProtectedCredentials(p1, 'platform_dashboard_admin', false);
+                    const proofPack = buildAdminProofPack(p1);
                     const authPayload = {
                         ...creds,
+                        proofSalt: proofPack.proofSalt,
+                        adminProofVerifierHex: proofPack.adminProofVerifierHex,
                         claimedAt: new Date().toISOString(),
                         claimedByUid: uid || 'admin_setup'
                     };
+                    // 1) Write sealed dashboard_auth first (allowed once when !exists(dashboard_auth))
                     await db.collection('settings').doc('dashboard_auth').set(authPayload, { merge: true });
+                    // 2) Register verified platform_admins/{uid} with server-checked SHA-256 adminProof + verifierEpoch
+                    await registerPlatformAdminUid(proofPack.adminProof, proofPack.adminProofVerifierHex, true);
+                    // 3) Persist non-secret dashboard_state salt (writable now that UID is verified platform_admin)
+                    await db.collection('settings').doc('dashboard_state').set({
+                        initialized: true,
+                        proofSalt: proofPack.proofSalt,
+                        updatedAt: new Date().toISOString()
+                    }, { merge: true });
+                    // 4) Auto-provision high-entropy ntfy relay prefix if still on static default
+                    try {
+                        const cfgSnap = await db.collection('settings').doc('app_config').get();
+                        const curPrefix = String((cfgSnap && cfgSnap.exists && cfgSnap.data()?.ntfyTopicPrefix) || '').trim();
+                        if (!curPrefix || curPrefix === 'alosta_iq_v32') {
+                            const randomPrefix = generateSecureNtfyPrefix();
+                            await db.collection('settings').doc('app_config').set({
+                                ntfyTopicPrefix: randomPrefix,
+                                updatedAt: new Date().toISOString()
+                            }, { merge: true });
+                        }
+                    } catch (e) {}
+                    setDashProofSalt(proofPack.proofSalt);
                     setDashAuthDoc(authPayload);
                     setDashAuthPass('');
                     setDashAuthConfirm('');
                     setDashAuthState('unlocked');
-                    addToast('🔐 تم تأمين لوحة التحكم بكلمة مرور المدير بنجاح ✓');
+                    addToast('🔐 تم تأمين لوحة التحكم بتحقق سحابي مشفر (SHA-256) بنجاح ✓');
                 } catch (err) {
                     setDashAuthErr('تعذر حفظ كلمة مرور المدير، تحقق من الاتصال وصلاحيات Firestore.');
                 } finally {
@@ -3008,28 +3055,47 @@
                 setDashAuthBusy(true);
                 setDashAuthErr('');
                 try {
-                    let latestAuth = dashAuthDoc;
-                    try {
-                        const snap = await db.collection('settings').doc('dashboard_auth').get();
-                        if (snap && snap.exists) latestAuth = snap.data();
-                    } catch (e) {}
-                    const check = AlOstaCrypto.verifyPassword(p, latestAuth, 'platform_dashboard_admin');
-                    if (!check.valid) {
-                        if (window.AlOstaSecurityGuard) {
-                            const st = window.AlOstaSecurityGuard.recordFailedLoginAttempt();
-                            setDashLockUntil(st.lockUntil || 0);
-                        }
-                        setDashAuthErr('⛔ كلمة مرور المدير غير صحيحة.');
+                    // Sealed zero-trust mode: server-verified SHA-256 proof + matching verifierEpoch
+                    let activeSalt = dashProofSalt;
+                    if (!activeSalt) {
+                        try {
+                            const stSnap = await db.collection('settings').doc('dashboard_state').get();
+                            if (stSnap && stSnap.exists && stSnap.data()?.proofSalt) {
+                                activeSalt = String(stSnap.data().proofSalt);
+                                setDashProofSalt(activeSalt);
+                            }
+                        } catch (e) {}
+                    }
+
+                    if (!activeSalt) {
+                        setDashAuthErr('⚠️ ملف حالة القفل غير مهيأ بعد (settings/dashboard_state). إن كان لديك ملف dashboard_auth قديم غير مختوم، احذفه مرة واحدة من Firebase Console ثم أعد تعيين كلمة المرور.');
                         return;
                     }
-                    if (window.AlOstaSecurityGuard) {
-                        window.AlOstaSecurityGuard.resetLoginAttempts();
-                        setDashLockUntil(0);
+
+                    const proof = AlOstaCrypto.hashPasswordV3(p, activeSalt, 2048);
+                    const verifierEpoch = AlOstaCrypto.sha256Hex(proof).toLowerCase();
+                    try {
+                        await registerPlatformAdminUid(proof, verifierEpoch, true);
+                        if (window.AlOstaSecurityGuard) {
+                            window.AlOstaSecurityGuard.resetLoginAttempts();
+                            setDashLockUntil(0);
+                        }
+                        setDashAuthPass('');
+                        setDashAuthState('unlocked');
+                        addToast('👑 مرحباً بك في لوحة تحكم الأسطة المركزية ✓');
+                        return;
+                    } catch (permErr) {
+                        const errCode = String((permErr && permErr.code) || '').toLowerCase();
+                        if (errCode === 'permission-denied' || /insufficient permissions/i.test(String(permErr?.message || ''))) {
+                            if (window.AlOstaSecurityGuard) {
+                                const st = window.AlOstaSecurityGuard.recordFailedLoginAttempt();
+                                setDashLockUntil(st.lockUntil || 0);
+                            }
+                            setDashAuthErr('⛔ كلمة مرور المدير غير صحيحة.');
+                            return;
+                        }
+                        throw permErr;
                     }
-                    await registerPlatformAdminUid();
-                    setDashAuthPass('');
-                    setDashAuthState('unlocked');
-                    addToast('👑 مرحباً بك في لوحة تحكم الأسطة المركزية ✓');
                 } catch (err) {
                     setDashAuthErr('تعذر التحقق من كلمة المرور، تحقق من الاتصال.');
                 } finally {
@@ -3060,14 +3126,27 @@
                 setSavingId('dash_pwd');
                 try {
                     const creds = AlOstaCrypto.buildProtectedCredentials(p1, 'platform_dashboard_admin', true);
+                    const proofPack = buildAdminProofPack(p1);
+                    // Step 1: Rotate adminProofVerifierHex on settings/dashboard_auth (instantly revokes ALL other admin UIDs!)
                     await db.collection('settings').doc('dashboard_auth').set({
                         ...creds,
+                        proofSalt: proofPack.proofSalt,
+                        adminProofVerifierHex: proofPack.adminProofVerifierHex,
                         updatedAt: new Date().toISOString()
                     }, { merge: true });
-                    setDashAuthDoc(prev => ({ ...(prev || {}), ...creds }));
+                    // Step 2: Re-enroll ONLY this current admin session with the new verifierEpoch
+                    await registerPlatformAdminUid(proofPack.adminProof, proofPack.adminProofVerifierHex, true);
+                    // Step 3: Publish new non-secret proofSalt to settings/dashboard_state
+                    await db.collection('settings').doc('dashboard_state').set({
+                        initialized: true,
+                        proofSalt: proofPack.proofSalt,
+                        updatedAt: new Date().toISOString()
+                    }, { merge: true });
+                    setDashProofSalt(proofPack.proofSalt);
+                    setDashAuthDoc(prev => ({ ...(prev || {}), ...creds, proofSalt: proofPack.proofSalt, adminProofVerifierHex: proofPack.adminProofVerifierHex }));
                     setDashNewPass('');
                     setDashNewPassConfirm('');
-                    addToast('🔐 تم تحديث كلمة مرور لوحة التحكم بنجاح ✓');
+                    addToast('🔐 تم تحديث كلمة المرور وسحب صلاحيات جميع الجلسات السابقة فوراً ✓');
                 } catch (err) {
                     addToast('⛔ تعذر تحديث كلمة المرور، تحقق من الاتصال.', 'error');
                 } finally {
@@ -3084,6 +3163,9 @@
                         delete copy.passwordHash;
                         delete copy.passwordCipher;
                         delete copy.oneSignalRestKey;
+                        delete copy.adminProof;
+                        delete copy.adminProofVerifierHex;
+                        delete copy.verifierEpoch;
                         return copy;
                     };
                     const payload = {
@@ -3119,33 +3201,58 @@
                 }
             };
 
-            // 0) Verify Dashboard Admin Lock State on startup (before loading sensitive collections)
+            // 0) Verify Dashboard Admin Lock State on startup (reads non-secret settings/dashboard_state first)
             useEffect(() => {
                 if (portalUrlKey) return;
                 let cancelled = false;
                 (async () => {
                     try {
-                        const snap = await db.collection('settings').doc('dashboard_auth').get();
-                        if (cancelled) return;
-                        const data = (snap && snap.exists) ? (snap.data() || {}) : null;
-                        if (!data || !data.passwordHash) {
-                            setDashAuthDoc(null);
-                            setDashAuthState('setup');
-                            return;
-                        }
-                        setDashAuthDoc(data);
+                        await db.ensureAuthBeforeWrite();
                         const curUid = (window.firebase && firebase.auth && firebase.auth().currentUser)
                             ? firebase.auth().currentUser.uid
                             : '';
                         let savedUid = '';
                         try { savedUid = sessionStorage.getItem('alosta_dash_unlock_uid') || ''; } catch (e) {}
-                        if (curUid && savedUid && curUid === savedUid) {
-                            await registerPlatformAdminUid();
-                            if (!cancelled) setDashAuthState('unlocked');
-                        } else {
-                            setDashAuthState('locked');
+
+                        // Check sealed non-secret dashboard_state first
+                        let stateData = null;
+                        try {
+                            const stSnap = await db.collection('settings').doc('dashboard_state').get();
+                            if (stSnap && stSnap.exists) stateData = stSnap.data() || null;
+                        } catch (e) {}
+                        if (cancelled) return;
+
+                        if (stateData && stateData.initialized && stateData.proofSalt) {
+                            setDashProofSalt(String(stateData.proofSalt));
+                            if (curUid && savedUid && curUid === savedUid) {
+                                try {
+                                    // Verify session is STILL valid on server (verifierEpoch matches latest password!)
+                                    const authVerifySnap = await db.collection('settings').doc('dashboard_auth').get();
+                                    if (!cancelled && authVerifySnap && authVerifySnap.exists) {
+                                        setDashAuthState('unlocked');
+                                        return;
+                                    }
+                                } catch (e) {
+                                    try { sessionStorage.removeItem('alosta_dash_unlock_uid'); } catch (ex) {}
+                                }
+                            }
+                            if (!cancelled) setDashAuthState('locked');
+                            return;
                         }
+
+                        // First-run setup check (if dashboard_auth exists, non-admin read throws permission-denied -> locked)
+                        const snap = await db.collection('settings').doc('dashboard_auth').get();
+                        if (cancelled) return;
+                        const data = (snap && snap.exists) ? (snap.data() || {}) : null;
+                        if (!data || !data.adminProofVerifierHex) {
+                            setDashAuthDoc(null);
+                            setDashAuthState('setup');
+                            return;
+                        }
+                        setDashAuthDoc(data);
+                        setDashAuthState('locked');
                     } catch (e) {
+                        // permission-denied on dashboard_auth means it is already sealed!
                         if (!cancelled) setDashAuthState('locked');
                     }
                 })();
@@ -3382,14 +3489,57 @@
                 }
             };
 
+            const cascadeDeleteByField = async (colName, fieldName, value) => {
+                let deleted = 0;
+                if (!value) return deleted;
+                try {
+                    const snap = await db.collection(colName).where(fieldName, '==', value).get();
+                    if (!snap || !snap.docs || !snap.docs.length) return deleted;
+                    for (const d of snap.docs) {
+                        try {
+                            await db.collection(colName).doc(d.id).delete();
+                            deleted++;
+                        } catch (e) {}
+                    }
+                } catch (e) {}
+                return deleted;
+            };
+
             const handleDeleteContractor = async (adminObj) => {
                 if (!adminObj?.id) return;
-                if (!window.confirm(`⚠️ هل أنت متأكد من حذف حساب المقاول "${adminObj.name || adminObj.id}" نهائياً من السحابة؟`)) return;
+                if (!window.confirm(`⚠️ هل أنت متأكد من حذف حساب المقاول "${adminObj.name || adminObj.id}" نهائياً مع كافة مشاريعه وسجلاته المالية المرتبطة؟`)) return;
                 setSavingId('admin_' + adminObj.id);
                 try {
-                    await db.collection('admins').doc(adminObj.id).delete();
+                    const aid = adminObj.id;
+                    // Cascade-clean related contractor records so no orphaned projects/ledgers remain
+                    const relatedCols = [
+                        'projects', 'attendance', 'payments', 'expenses', 'advances',
+                        'monthly_snapshots', 'notifications', 'ratings', 'market_requests',
+                        'job_ads', 'worker_telemetry'
+                    ];
+                    let totalCleaned = 0;
+                    for (const col of relatedCols) {
+                        totalCleaned += await cascadeDeleteByField(col, 'adminId', aid);
+                    }
+                    try { await db.collection('worker_telemetry').doc(`crew_${aid}`).delete(); } catch (e) {}
+                    // Unlink workers previously assigned to this contractor so they remain intact in the labor market
+                    try {
+                        const wSnap = await db.collection('workers').where('adminId', '==', aid).get();
+                        if (wSnap && wSnap.docs) {
+                            for (const wd of wSnap.docs) {
+                                try {
+                                    await db.collection('workers').doc(wd.id).set({
+                                        adminId: '',
+                                        contractorName: '',
+                                        updatedAt: new Date().toISOString()
+                                    }, { merge: true });
+                                } catch (e) {}
+                            }
+                        }
+                    } catch (e) {}
+                    await db.collection('admins').doc(aid).delete();
                     setEditingContractor(null);
-                    addToast(`🗑️ تم حذف حساب المقاول "${adminObj.name || adminObj.id}"`);
+                    addToast(`🗑️ تم حذف المقاول "${adminObj.name || aid}" وتنظيف ${totalCleaned} سجل مرتبط ✓`);
                 } catch (err) {
                     addToast('⛔ تعذر حذف المقاول: ' + (err.message || ''), 'error');
                 } finally {
@@ -3487,12 +3637,18 @@
 
             const handleDeleteWorker = async (workerObj) => {
                 if (!workerObj?.id) return;
-                if (!window.confirm(`⚠️ هل أنت متأكد من حذف حساب العامل "${workerObj.name}" نهائياً؟`)) return;
+                if (!window.confirm(`⚠️ هل أنت متأكد من حذف حساب العامل "${workerObj.name}" نهائياً مع كافة سجلات حضوره وتقييماته المرتبطة؟`)) return;
                 setSavingId('worker_' + workerObj.id);
                 try {
-                    await db.collection('workers').doc(workerObj.id).delete();
+                    const wid = workerObj.id;
+                    let totalCleaned = 0;
+                    for (const col of ['attendance', 'ratings', 'notifications', 'market_requests']) {
+                        totalCleaned += await cascadeDeleteByField(col, 'workerId', wid);
+                    }
+                    try { await db.collection('worker_telemetry').doc(wid).delete(); } catch (e) {}
+                    await db.collection('workers').doc(wid).delete();
                     setEditingWorker(null);
-                    addToast(`🗑️ تم حذف العامل "${workerObj.name}"`);
+                    addToast(`🗑️ تم حذف العامل "${workerObj.name}" وتنظيف ${totalCleaned} سجل مرتبط ✓`);
                 } catch (err) {
                     addToast('⛔ تعذر حذف العامل: ' + (err.message || ''), 'error');
                 } finally {
@@ -5537,15 +5693,33 @@
                                             />
                                         </div>
                                         <div>
-                                            <label className="text-[11px] font-bold text-slate-400 block mb-1">بادئة قناة الدفع المجانية (ntfy Relay)</label>
+                                            <div className="flex items-center justify-between mb-1 gap-2">
+                                                <label className="text-[11px] font-bold text-slate-400">بادئة قناة الدفع المجانية (ntfy Relay — سر عشوائي)</label>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        const fresh = generateSecureNtfyPrefix();
+                                                        updateAppConfigFields({ ntfyTopicPrefix: fresh });
+                                                        addToast('🎲 تم توليد بادئة سرية عشوائية — اضغط «حفظ وتعميم» لتفعيلها على جميع الهواتف');
+                                                    }}
+                                                    className="px-2 py-0.5 rounded-lg bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[10px] font-black hover:bg-emerald-500/30"
+                                                >
+                                                    🎲 توليد عشوائي آمن
+                                                </button>
+                                            </div>
                                             <input
                                                 type="text"
                                                 dir="ltr"
                                                 value={appConfig.ntfyTopicPrefix ?? 'alosta_iq_v32'}
                                                 onChange={(e) => updateAppConfigFields({ ntfyTopicPrefix: e.target.value })}
-                                                placeholder="alosta_iq_v32"
+                                                placeholder="alosta_sec_..."
                                                 className="w-full p-3 rounded-2xl bg-slate-950 border border-slate-800 text-xs font-mono text-emerald-300"
                                             />
+                                            {(!appConfig.ntfyTopicPrefix || appConfig.ntfyTopicPrefix === 'alosta_iq_v32') && (
+                                                <div className="mt-1 text-[10px] font-bold text-amber-300">
+                                                    ⚠️ يُنصح بالضغط على «توليد عشوائي آمن» ثم «حفظ وتعميم» لاستبدال البادئة الافتراضية ومنع تخمين القنوات.
+                                                </div>
+                                            )}
                                         </div>
                                     </div>
 

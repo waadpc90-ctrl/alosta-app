@@ -430,47 +430,9 @@ object AlOstaBackgroundNotifier {
                 val instantEnabled = prefs.getBoolean(KEY_INSTANT_PUSH_ENABLED, true)
                 if (!instantEnabled) return@execute
 
-                // 1) Optional Free OneSignal Push API Key Channel (when configured in Dashboard or App Settings)
-                val osAppId = prefs.getString(KEY_ONESIGNAL_APP_ID, "")?.trim().orEmpty()
-                val osRestKey = prefs.getString(KEY_ONESIGNAL_REST_KEY, "")?.trim().orEmpty()
-                if (osAppId.isNotEmpty() && osRestKey.isNotEmpty()) {
-                    try {
-                        val tagValue = "${targetRole.lowercase()}_$cleanId"
-                        val osPayload = JSONObject()
-                            .put("app_id", osAppId)
-                            .put("headings", JSONObject().put("en", title).put("ar", title))
-                            .put("contents", JSONObject().put("en", body).put("ar", body))
-                            .put("priority", 10)
-                            .put(
-                                "filters",
-                                JSONArray().put(
-                                    JSONObject()
-                                        .put("field", "tag")
-                                        .put("key", "alosta_target")
-                                        .put("relation", "=")
-                                        .put("value", tagValue)
-                                )
-                            )
-                        var conn: HttpURLConnection? = null
-                        try {
-                            conn = (URL("https://onesignal.com/api/v1/notifications").openConnection() as HttpURLConnection).apply {
-                                requestMethod = "POST"
-                                doOutput = true
-                                connectTimeout = 7000
-                                readTimeout = 7000
-                                setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                                setRequestProperty("Authorization", "Basic $osRestKey")
-                            }
-                            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(osPayload.toString()) }
-                            conn.responseCode
-                        } finally {
-                            conn?.disconnect()
-                        }
-                    } catch (_: Exception) {
-                    }
-                }
-
-                // Non-guessable SHA-256 channel token matching JS AlOstaInstantPush.buildSafeTopic()
+                // Non-guessable SHA-256 channel token matching JS AlOstaInstantPush.buildSafeTopic().
+                // Security: Send only a generic wake-up ping over public ntfy.sh so worker/project names
+                // and financial amounts never leave Firebase HTTPS.
                 try {
                     val prefix = prefs.getString(KEY_NTFY_TOPIC_PREFIX, "alosta_iq_v32")?.trim().orEmpty().ifBlank { "alosta_iq_v32" }
                     val rawSeed = "${prefix}::${targetRole.lowercase()}::$cleanId"
@@ -479,8 +441,8 @@ object AlOstaBackgroundNotifier {
                     val safeTopic = "alosta_ch_$hex24"
                     val ntfyPayload = JSONObject()
                         .put("topic", safeTopic)
-                        .put("title", title)
-                        .put("message", body)
+                        .put("title", "🔔 إشعار جديد في تطبيق الأسطة")
+                        .put("message", "افتح التطبيق لعرض التفاصيل الجديدة")
                         .put("priority", 4)
                     httpPostJson("https://ntfy.sh", ntfyPayload.toString(), null)
                 } catch (_: Exception) {

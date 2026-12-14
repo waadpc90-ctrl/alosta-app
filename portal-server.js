@@ -5,15 +5,23 @@ const url = require('url');
 const { spawn } = require('child_process');
 
 const PORT = process.env.DEFAULT_APP_PORT || 3000;
-const ASSETS_DIR = path.join(__dirname, 'app', 'src', 'main', 'assets');
-const PORTAL_VERSION = '1.0.42';
+const ASSETS_DIR = path.resolve(__dirname, 'app', 'src', 'main', 'assets');
+const PORTAL_VERSION = '1.0.44';
 const GITHUB_PAGES_BASE = 'https://waadpc90-ctrl.github.io/alosta-app/';
 const GITHUB_APK_URL = 'https://waadpc90-ctrl.github.io/alosta-app/AlOsta_App.apk';
+
+const ALLOWED_BINARY_FILES = new Set([
+  'AlOsta_App.apk',
+  'AlOsta_Dashboard.apk',
+  'AlOsta_All_APKs.zip',
+  'contractor-promo.mp4'
+]);
 
 const ALLOWED_ORIGINS = new Set([
   'https://waadpc90-ctrl.github.io',
   'https://craftsmanapp-3e46b.web.app',
   'https://craftsmanapp-3e46b.firebaseapp.com',
+  'https://ais-pre-luxcu3ak3o7veagk762mvg-89900077399.europe-west2.run.app',
   'http://localhost:3000',
   'http://127.0.0.1:3000'
 ]);
@@ -21,7 +29,6 @@ const ALLOWED_ORIGINS = new Set([
 const isOriginAllowed = (origin) => {
   if (!origin) return false;
   if (ALLOWED_ORIGINS.has(origin)) return true;
-  if (/^https:\/\/[a-z0-9-]+\.(run\.app|trycloudflare\.com)$/i.test(origin)) return true;
   if (/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)) return true;
   return false;
 };
@@ -104,7 +111,19 @@ function startCloudflaredTunnel() {
 const server = http.createServer((req, res) => {
   try {
     const parsedUrl = url.parse(req.url || '/', true);
-    let pathname = decodeURIComponent(parsedUrl.pathname || '/');
+    let pathname = '/';
+    try {
+      pathname = decodeURIComponent(parsedUrl.pathname || '/');
+    } catch (_) {
+      res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Bad Request');
+      return;
+    }
+    if (pathname.includes('\0')) {
+      res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Bad Request');
+      return;
+    }
 
     const reqOrigin = req.headers.origin;
     if (isOriginAllowed(reqOrigin)) {
@@ -112,7 +131,10 @@ const server = http.createServer((req, res) => {
       res.setHeader('Vary', 'Origin');
     }
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(self)');
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
     res.setHeader('Cache-Control', 'no-cache');
 
     if (pathname === '/__portal_status') {
@@ -120,14 +142,13 @@ const server = http.createServer((req, res) => {
       res.end(JSON.stringify({
         ok: true,
         version: PORTAL_VERSION,
-        portalBaseUrl: GITHUB_PAGES_BASE,
-        publicUrl: currentPublicTunnelUrl
+        portalBaseUrl: GITHUB_PAGES_BASE
       }));
       return;
     }
 
     if (pathname === '/contractor-video.html') {
-      const extVideoPage = path.join(__dirname, 'contractor-video.html');
+      const extVideoPage = path.resolve(__dirname, 'contractor-video.html');
       if (fs.existsSync(extVideoPage)) {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
         fs.createReadStream(extVideoPage).pipe(res);
@@ -137,23 +158,38 @@ const server = http.createServer((req, res) => {
 
     if (pathname.toLowerCase().endsWith('.apk') || pathname.toLowerCase().endsWith('.mp4') || pathname.toLowerCase().endsWith('.zip')) {
       const fileName = path.basename(pathname);
+      if (!ALLOWED_BINARY_FILES.has(fileName)) {
+        res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Forbidden');
+        return;
+      }
       const isMp4 = fileName.toLowerCase().endsWith('.mp4');
       const isZip = fileName.toLowerCase().endsWith('.zip');
-      let targetFilePath = path.join(__dirname, fileName);
+      let targetFilePath = path.resolve(__dirname, fileName);
       if (!fs.existsSync(targetFilePath)) {
-        targetFilePath = path.join(__dirname, '.portal', fileName);
+        targetFilePath = path.resolve(__dirname, '.portal', fileName);
       }
       if (!fs.existsSync(targetFilePath)) {
-        targetFilePath = path.join(ASSETS_DIR, fileName);
+        targetFilePath = path.resolve(ASSETS_DIR, fileName);
       }
       if (fs.existsSync(targetFilePath)) {
         const stat = fs.statSync(targetFilePath);
         const mime = isMp4 ? 'video/mp4' : isZip ? 'application/zip' : 'application/vnd.android.package-archive';
         const range = req.headers.range;
         if (isMp4 && range) {
-          const parts = range.replace(/bytes=/, '').split('-');
-          const start = parseInt(parts[0], 10) || 0;
-          const end = parts[1] ? parseInt(parts[1], 10) : stat.size - 1;
+          const match = /^bytes=(\d*)-(\d*)$/.exec(String(range).trim());
+          if (!match) {
+            res.writeHead(416, { 'Content-Range': `bytes */${stat.size}` });
+            res.end();
+            return;
+          }
+          const start = match[1] ? parseInt(match[1], 10) : 0;
+          const end = match[2] ? parseInt(match[2], 10) : stat.size - 1;
+          if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end >= stat.size || start > end) {
+            res.writeHead(416, { 'Content-Range': `bytes */${stat.size}` });
+            res.end();
+            return;
+          }
           const chunkSize = (end - start) + 1;
           res.writeHead(206, {
             'Content-Range': `bytes ${start}-${end}/${stat.size}`,
@@ -179,17 +215,17 @@ const server = http.createServer((req, res) => {
       pathname = (parsedUrl.query && parsedUrl.query.storePortal) ? '/dashboard.html' : '/index.html';
     }
 
-    const safePath = path.normalize(pathname).replace(/^(\.\.[\/\\])+/, '');
-    let filePath = path.join(ASSETS_DIR, safePath);
+    const relativePath = pathname.replace(/^\/+/, '');
+    let filePath = path.resolve(ASSETS_DIR, relativePath);
 
-    if (!filePath.startsWith(ASSETS_DIR)) {
-      res.writeHead(403);
+    if (filePath !== ASSETS_DIR && !filePath.startsWith(ASSETS_DIR + path.sep)) {
+      res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
       res.end('Forbidden');
       return;
     }
 
     if (fs.existsSync(filePath) && fs.statSync(filePath).isDirectory()) {
-      filePath = path.join(filePath, 'index.html');
+      filePath = path.resolve(filePath, 'index.html');
     }
 
     if (!fs.existsSync(filePath)) {

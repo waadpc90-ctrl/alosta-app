@@ -213,15 +213,15 @@ test('4. AlOstaCrypto v3 produces unique random-salted hashes, verifies correctl
     assert.equal(C.sanitizeImageUrl('javascript:alert(1)'), '');
 });
 
-test('5. Slim index.html, static pre-compiled Tailwind CSS, Service Worker v1.0.42 Network-First, and synced root PWA files', () => {
+test('5. Slim index.html, static pre-compiled Tailwind CSS, Service Worker v1.0.44 Network-First, and synced root PWA files', () => {
     const assetHtml = fs.readFileSync(path.join(ROOT, 'app/src/main/assets/index.html'), 'utf8');
     const rootHtml = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
     assert.equal(assetHtml, rootHtml, 'Root index.html must match assets index.html');
     assert.ok(assetHtml.length < 40_000, `index.html should be slim (<40KB), got ${assetHtml.length} bytes`);
     assert.ok(!assetHtml.includes('id="app-jsx-bundle"'), 'Inert 1.1MB JSX bundle must be removed from index.html');
-    assert.ok(/const\s+APP_VERSION\s*=\s*"1\.0\.42";/.test(assetHtml), 'Gradle APP_VERSION 1.0.42 marker must exist');
-    assert.ok(assetHtml.includes('./vendor/app-tailwind.css?v=v1_0_42'), 'index.html must load pre-compiled app-tailwind.css');
-    assert.ok(assetHtml.includes('./vendor/app-compiled.js?v=v1_0_42'), 'index.html must load v1_0_42 app-compiled.js');
+    assert.ok(/const\s+APP_VERSION\s*=\s*"1\.0\.44";/.test(assetHtml), 'Gradle APP_VERSION 1.0.44 marker must exist');
+    assert.ok(assetHtml.includes('./vendor/app-tailwind.css?v=v1_0_44'), 'index.html must load pre-compiled app-tailwind.css');
+    assert.ok(assetHtml.includes('./vendor/app-compiled.js?v=v1_0_44'), 'index.html must load v1_0_44 app-compiled.js');
     assert.ok(!assetHtml.includes('tailwindcss.js'), 'Runtime tailwindcss.js script must be removed');
     assert.ok(assetHtml.includes('keepInputAboveKeyboard'), 'Precision keyboard guardian must exist in index.html');
     assert.ok(assetHtml.includes('__setNativeKbHeight'), 'Zero-flicker native IME bridge must exist in index.html');
@@ -235,8 +235,8 @@ test('5. Slim index.html, static pre-compiled Tailwind CSS, Service Worker v1.0.
     const sw = fs.readFileSync(path.join(ROOT, 'app/src/main/assets/sw.js'), 'utf8');
     const rootSw = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
     assert.equal(sw, rootSw, 'Root sw.js must match assets sw.js');
-    assert.ok(sw.includes('alosta-pwa-v1.0.42'));
-    assert.ok(sw.includes('./vendor/app-tailwind.css?v=v1_0_42'));
+    assert.ok(sw.includes('alosta-pwa-v1.0.44'));
+    assert.ok(sw.includes('./vendor/app-tailwind.css?v=v1_0_44'));
     assert.ok(sw.includes("url.includes('app-compiled.js')"), 'sw.js must use Network-First for app-compiled.js');
     assert.ok(sw.includes("url.includes('dashboard-compiled.js')"), 'sw.js must use Network-First for dashboard-compiled.js');
 
@@ -245,8 +245,8 @@ test('5. Slim index.html, static pre-compiled Tailwind CSS, Service Worker v1.0.
     assert.equal(assetDashHtml, rootDashHtml, 'Root dashboard.html must match assets dashboard.html');
     const appCompiled = fs.readFileSync(path.join(ROOT, 'app/src/main/assets/vendor/app-compiled.js'), 'utf8');
     const dashCompiled = fs.readFileSync(path.join(ROOT, 'app/src/main/assets/vendor/dashboard-compiled.js'), 'utf8');
-    assert.ok(/APP_VERSION\s*=\s*"1\.0\.42"/.test(appCompiled), 'Compiled app-compiled.js MUST be updated to APP_VERSION 1.0.42');
-    assert.ok(/APP_VERSION\s*=\s*"1\.0\.42"/.test(dashCompiled), 'Compiled dashboard-compiled.js MUST be updated to APP_VERSION 1.0.42');
+    assert.ok(/APP_VERSION\s*=\s*"1\.0\.44"/.test(appCompiled), 'Compiled app-compiled.js MUST be updated to APP_VERSION 1.0.44');
+    assert.ok(/APP_VERSION\s*=\s*"1\.0\.44"/.test(dashCompiled), 'Compiled dashboard-compiled.js MUST be updated to APP_VERSION 1.0.44');
     assert.ok(/[a-zA-Z_$][\w$]*\?React\.createElement\(MainStatsCard,/.test(appCompiled), 'MainStatsCard must ONLY render inside selectedProject view');
     assert.ok(appCompiled.includes('fab-above-dock max-w-xl mx-auto no-print'), 'Sticky floating cart bar must be wired in Store');
     assert.ok(!appCompiled.includes('تسريع الإشعارات والدفع اللحظي المجاني'), 'Instant Push settings card must be removed from Main App');
@@ -259,7 +259,7 @@ test('5. Slim index.html, static pre-compiled Tailwind CSS, Service Worker v1.0.
 test('6. Portal server, Kotlin modularization, telemetry isolation, pagination, and worker rating UI are wired', () => {
     // Portal server checks
     const serverSrc = fs.readFileSync(path.join(ROOT, 'portal-server.js'), 'utf8');
-    assert.ok(serverSrc.includes("const PORTAL_VERSION = '1.0.42'"), 'portal-server.js must be v1.0.42');
+    assert.ok(serverSrc.includes("const PORTAL_VERSION = '1.0.44'"), 'portal-server.js must be v1.0.44');
     assert.ok(serverSrc.includes('waadpc90-ctrl.github.io/alosta-app'), 'portal-server.js must point to active alosta-app GitHub Pages repo');
     assert.ok(serverSrc.includes('FIREBASE_ADMIN_TOKEN'), 'portal-server.js must gate Firestore PATCH with admin token');
     assert.ok(!serverSrc.includes("'Access-Control-Allow-Origin': '*'"), 'Wildcard CORS must be removed from portal-server.js');
@@ -284,7 +284,7 @@ test('6. Portal server, Kotlin modularization, telemetry isolation, pagination, 
 
     // App source architecture & UX checks
     const appSrc = fs.readFileSync(path.join(ROOT, 'src/app-source.jsx'), 'utf8');
-    assert.ok(appSrc.includes('const APP_VERSION = "1.0.42";'));
+    assert.ok(appSrc.includes('const APP_VERSION = "1.0.44";'));
     assert.ok(appSrc.includes('window.__alOstaHandleBack = () => AlOstaBackStack.handleBack();'), 'Global AlOstaBackStack bridge must be exposed on window');
     assert.ok(appSrc.includes('const ProminentBackButton ='), 'High-contrast ProminentBackButton component must exist');
     assert.ok(appSrc.includes('const openShowroomDetail ='), '2-Level Store UX openShowroomDetail must exist');
@@ -494,6 +494,90 @@ test('9. Phase 2 Reliability Hardening: Offline Sync Coalescing, Conflict Protec
     assert.ok(vaultKt.includes('decodedLower.contains("component=")'), 'AlOstaSecurityVault must block intent:// component hijacking');
     assert.ok(engineJs.includes('coalescePendingOps'), 'Bundled vendor/alosta-engine.js must include Phase 2 sync queue upgrades');
 });
+
+test('10. Cybersecurity & Network Audit Hardening (v1.0.43): Server-Verified Admin Proof, Portal Server Defense, Fail-Closed WebView, TLS Pinning Policy, Redacted Relay & Proportional Back Button', () => {
+    const rules = fs.readFileSync(path.join(ROOT, 'firestore.rules'), 'utf8');
+    const dashSrc = fs.readFileSync(path.join(ROOT, 'src/dashboard-source.jsx'), 'utf8');
+    const appSrc = fs.readFileSync(path.join(ROOT, 'src/app-source.jsx'), 'utf8');
+    const serverSrc = fs.readFileSync(path.join(ROOT, 'portal-server.js'), 'utf8');
+    const mainKt = fs.readFileSync(path.join(ROOT, 'app/src/main/java/com/example/MainActivity.kt'), 'utf8');
+    const vaultKt = fs.readFileSync(path.join(ROOT, 'app/src/main/java/com/example/AlOstaSecurityVault.kt'), 'utf8');
+    const bgNotifierKt = fs.readFileSync(path.join(ROOT, 'app/src/main/java/com/example/AlOstaBackgroundNotifier.kt'), 'utf8');
+    const manifestXml = fs.readFileSync(path.join(ROOT, 'app/src/main/AndroidManifest.xml'), 'utf8');
+    const netSecXml = fs.readFileSync(path.join(ROOT, 'app/src/main/res/xml/network_security_config.xml'), 'utf8');
+    const indexHtml = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+
+    // 1. Firestore rules seal anonymous self-promotion to platform_admins via server-side SHA-256 proof
+    assert.ok(rules.includes('function isVerifiedAdminProof()'), 'firestore.rules must enforce server-side admin proof verification');
+    assert.ok(rules.includes('hashing.sha256('), 'firestore.rules must hash submitted adminProof server-side');
+    assert.ok(rules.includes('match /settings/dashboard_state'), 'firestore.rules must expose non-secret dashboard_state salt separately');
+    assert.ok(rules.includes('adminProofVerifierHex'), 'firestore.rules must verify adminProofVerifierHex on platform_admins enrollment');
+
+    // 2. Dashboard derives adminProof & seals dashboard_auth + dashboard_state
+    assert.ok(dashSrc.includes('buildAdminProofPack'), 'Dashboard must derive cryptographic adminProof pack');
+    assert.ok(dashSrc.includes("doc('dashboard_state')"), 'Dashboard must persist non-secret proofSalt in settings/dashboard_state');
+    assert.ok(dashSrc.includes('adminProofVerifierHex'), 'Dashboard must store verifier hash for Firestore Rules');
+
+    // 3. Portal server closes path traversal, restricts binary allowlist, validates Range, and locks CORS + headers
+    assert.ok(serverSrc.includes('ASSETS_DIR + path.sep'), 'portal-server.js must enforce strict path-separator boundary check');
+    assert.ok(serverSrc.includes('ALLOWED_BINARY_FILES'), 'portal-server.js must restrict root binary serving via allowlist');
+    assert.ok(serverSrc.includes('416'), 'portal-server.js must return 416 for invalid HTTP Range headers');
+    assert.ok(serverSrc.includes("res.setHeader('X-Frame-Options', 'SAMEORIGIN')"), 'portal-server.js must send X-Frame-Options header');
+    assert.ok(!serverSrc.includes('trycloudflare\\.com$'), 'portal-server.js must not allow wildcard *.trycloudflare.com CORS');
+    assert.ok(!serverSrc.includes('\\.run\\.app$'), 'portal-server.js must not allow wildcard *.run.app CORS');
+
+    // 4. Android WebView fail-closed origin check, disabled third-party cookies & file access, strict Network Security Config
+    assert.ok(vaultKt.includes('if (url.isNullOrBlank()) return false'), 'AlOstaSecurityVault.isTrustedWebViewOrigin must fail closed on null/blank');
+    assert.ok(mainKt.includes('val wv = webViewProvider() ?: return false'), 'MainActivity.isTrustedCallerOrigin must fail closed when WebView is null');
+    assert.ok(mainKt.includes('var trusted = false'), 'MainActivity.isTrustedCallerOrigin must initialize trusted=false');
+    assert.ok(mainKt.includes('completed && trusted'), 'MainActivity.isTrustedCallerOrigin must reject on latch timeout');
+    assert.ok(mainKt.includes('setAcceptThirdPartyCookies(this, false)'), 'WebView must disable third-party cookies');
+    assert.ok(mainKt.includes('allowFileAccess = false'), 'WebView must disable arbitrary file:// access');
+    assert.ok(manifestXml.includes('android:networkSecurityConfig="@xml/network_security_config"'), 'AndroidManifest must attach network_security_config');
+    assert.ok(netSecXml.includes('cleartextTrafficPermitted="false"') && netSecXml.includes('<certificates src="system" />'), 'Network security config must enforce HTTPS and system-only CAs');
+
+    // 5. Public ntfy.sh wake-up pings redacted (zero PII/financial metadata) & dead OneSignal HTTP block removed
+    assert.ok(!bgNotifierKt.includes('onesignal.com/api/v1/notifications'), 'Dead client OneSignal HTTP block must be removed from AlOstaBackgroundNotifier.kt');
+    assert.ok(bgNotifierKt.includes('افتح التطبيق لعرض التفاصيل الجديدة'), 'AlOstaBackgroundNotifier ntfy.sh relay must send redacted generic wake-up ping');
+    assert.ok(appSrc.includes("message: 'افتح التطبيق لعرض التفاصيل الجديدة'"), 'Main App ntfy.sh relay must send redacted generic wake-up ping');
+
+    // 6. Back button proportionally resized to match surrounding header/modal buttons
+    assert.ok(indexHtml.includes('height: 36px;'), 'Back button height must be proportionally sized to 36px');
+    assert.ok(indexHtml.includes('height: 34px;'), 'Modal back button height must be proportionally sized to 34px');
+    assert.ok(appSrc.includes('size={15} />'), 'ProminentBackButton icon must be sized to 15px');
+});
+
+test('11. Audit Remediation (v1.0.44): Instant Admin Revocation, Sealed Rules, Worker Pro/Rating Guard, Overnight Shift Survival, Random Push Prefix & Cascading Deletes', () => {
+    const rules = fs.readFileSync(path.join(ROOT, 'firestore.rules'), 'utf8');
+    const dashSrc = fs.readFileSync(path.join(ROOT, 'src/dashboard-source.jsx'), 'utf8');
+    const appSrc = fs.readFileSync(path.join(ROOT, 'src/app-source.jsx'), 'utf8');
+    const syncKt = fs.readFileSync(path.join(ROOT, 'app/src/main/java/com/example/WorkerTelemetrySyncManager.kt'), 'utf8');
+    const stepKt = fs.readFileSync(path.join(ROOT, 'app/src/main/java/com/example/WorkerStepTracker.kt'), 'utf8');
+
+    // 1. Firestore rules enforce verifierEpoch revocation, remove unsealed legacy bypass, and block free Pro/rating forgery on create
+    assert.ok(rules.includes('data.verifierEpoch =='), 'isPlatformAdmin must validate verifierEpoch against latest adminProofVerifierHex');
+    assert.ok(!rules.includes("!('adminProofVerifierHex' in get("), 'Unsealed legacy admin takeover loophole must be removed from platform_admins');
+    assert.ok(!rules.includes("!('adminProofVerifierHex' in resource.data)"), 'Unsealed legacy read bypass must be removed from settings/dashboard_auth');
+    assert.ok(rules.includes('function hasNoProtectedPlanFieldsOnCreate()'), 'firestore.rules must block Pro/VIP/subscription forgery on create');
+    assert.ok(rules.includes("request.resource.data.get('ratingScore', 0) == 0"), 'firestore.rules must block forged worker ratingScore on create');
+
+    // 2. Dashboard enforces verifierEpoch rotation, random ntfy prefix generation, and cascading deletes
+    assert.ok(dashSrc.includes('payload.verifierEpoch = verifierEpoch;'), 'Dashboard must store verifierEpoch on platform_admins/{uid}');
+    assert.ok(dashSrc.includes('const generateSecureNtfyPrefix ='), 'Dashboard must generate high-entropy random ntfy prefixes');
+    assert.ok(dashSrc.includes('const cascadeDeleteByField ='), 'Dashboard must cascade-delete related records when deleting contractors or workers');
+
+    // 3. Overnight night-shift survival across midnight in both Kotlin telemetry and step tracker
+    assert.ok(syncKt.includes('fun isShiftActiveWindow('), 'WorkerTelemetrySyncManager must validate shift by elapsed window, not calendar date equality');
+    assert.ok(!syncKt.includes('if (cfg.date != today)'), 'WorkerTelemetrySyncManager must NOT abort overnight shifts at midnight');
+    assert.ok(stepKt.includes('KEY_GLOBAL_SHIFT_START_MS'), 'WorkerStepTracker must persist shift start timestamp across midnight');
+    assert.ok(stepKt.includes('fun isShiftWindowValid('), 'WorkerStepTracker must validate overnight shift window across midnight');
+    assert.ok(stepKt.includes('private fun resolveActiveShiftDate('), 'WorkerStepTracker must preserve shift start date bucket across midnight');
+
+    // 4. Integrity check: main app source is intact (> 1MB)
+    assert.ok(appSrc.length > 1_000_000, `src/app-source.jsx must be intact (>1MB), got ${appSrc.length} bytes`);
+});
+
+
 
 
 

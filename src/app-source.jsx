@@ -3,7 +3,7 @@
             if (l) l.style.display = 'none';
         })();
 
-        const APP_VERSION = "1.0.42";
+        const APP_VERSION = "1.0.44";
 
         const firebaseConfig = { apiKey: "AIzaSyDpeicW_gpXfqeuur7g08nQ9Nr0DTIkoaM", authDomain: "craftsmanapp-3e46b.firebaseapp.com", projectId: "craftsmanapp-3e46b", storageBucket: "craftsmanapp-3e46b.firebasestorage.app", messagingSenderId: "567712814306", appId: "1:567712814306:web:f27769f9ce59af1a22fabb" };
 
@@ -1769,13 +1769,15 @@
                 const topic = buildSafeTopic(cfg.ntfyTopicPrefix, targetRole, cleanId);
                 if (!topic) return false;
                 try {
+                    // Security: Send only a generic wake-up ping over public ntfy.sh so worker/project
+                    // names and financial figures never leave Firebase HTTPS.
                     await fetch('https://ntfy.sh', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({
                             topic,
-                            title: String(title),
-                            message: String(body || title),
+                            title: '🔔 إشعار جديد في تطبيق الأسطة',
+                            message: 'افتح التطبيق لعرض التفاصيل الجديدة',
                             priority: 4
                         })
                     }).catch(() => null);
@@ -2340,7 +2342,7 @@
                     aria-label={text}
                     className={`alosta-back-btn ${variantCls} ${className}`}
                 >
-                    <Icon name={lang === 'ar' ? 'arrow-right' : 'arrow-left'} size={19} />
+                    <Icon name={lang === 'ar' ? 'arrow-right' : 'arrow-left'} size={15} />
                     <span>{text}</span>
                 </button>
             );

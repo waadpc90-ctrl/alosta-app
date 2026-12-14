@@ -266,18 +266,31 @@ object WorkerTelemetrySyncManager {
             .apply()
     }
 
+    /**
+     * Pure shift-window check that supports overnight shifts crossing midnight (00:00).
+     * A shift stays valid for up to MAX_SHIFT_DURATION_MS (14h) from its `timeIn` timestamp
+     * regardless of calendar date rollover; falls back to calendar date only when `timeIn` is unset.
+     */
+    fun isShiftActiveWindow(
+        shiftDate: String,
+        timeInMs: Long,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        if (timeInMs > 0L) {
+            val elapsed = nowMs - timeInMs
+            return elapsed in 0L until MAX_SHIFT_DURATION_MS
+        }
+        return shiftDate.isNotBlank() && shiftDate == todayKey()
+    }
+
     fun hasActiveShiftForToday(context: Context): Boolean {
         val cfg = loadConfig(context) ?: return false
-        if (cfg.date != todayKey()) return false
-        val elapsed = System.currentTimeMillis() - cfg.timeIn
-        return elapsed in 0L until MAX_SHIFT_DURATION_MS
+        return isShiftActiveWindow(cfg.date, cfg.timeIn)
     }
 
     fun getActiveShiftWorkerId(context: Context): String {
         val cfg = loadConfig(context) ?: return ""
-        if (cfg.date != todayKey()) return ""
-        val elapsed = System.currentTimeMillis() - cfg.timeIn
-        return if (elapsed in 0L until MAX_SHIFT_DURATION_MS) cfg.workerId else ""
+        return if (isShiftActiveWindow(cfg.date, cfg.timeIn)) cfg.workerId else ""
     }
 
     private fun loadConfig(context: Context): TelemetryConfig? {
@@ -331,8 +344,11 @@ object WorkerTelemetrySyncManager {
     fun runBackgroundRecoveryTick(context: Context) {
         val appCtx = context.applicationContext
         val cfg = loadConfig(appCtx) ?: return
-        val today = todayKey()
-        if (cfg.date != today) {
+        val nowMs = System.currentTimeMillis()
+        if (!isShiftActiveWindow(cfg.date, cfg.timeIn, nowMs)) {
+            if (cfg.timeIn > 0L) {
+                performSyncBlocking(appCtx, cfg, force = true)
+            }
             clearConfig(appCtx)
             WorkerStepTracker.setTrackingState(appCtx, false, "")
             return
@@ -354,16 +370,14 @@ object WorkerTelemetrySyncManager {
 
     private fun performSyncBlocking(appCtx: Context, cfg: TelemetryConfig, force: Boolean) {
         val nowMs = System.currentTimeMillis()
-        val today = todayKey()
+        val shiftExpired = !isShiftActiveWindow(cfg.date, cfg.timeIn, nowMs)
 
-        // Date rolled over -> stop stale shift cleanly
-        if (cfg.date != today) {
+        // Legacy/corrupt shift with no timeIn and stale date -> stop cleanly
+        if (shiftExpired && cfg.timeIn <= 0L) {
             clearConfig(appCtx)
             WorkerStepTracker.setTrackingState(appCtx, false, "")
             return
         }
-
-        val shiftExpired = cfg.timeIn > 0L && (nowMs - cfg.timeIn) >= MAX_SHIFT_DURATION_MS
         val snapshot = WorkerStepTracker.getSnapshot(appCtx, cfg.workerId)
         val combinedSteps = max(snapshot.steps, cfg.baseSteps)
         val combinedActiveMin = max(snapshot.activeMinutes, cfg.baseActiveMin)

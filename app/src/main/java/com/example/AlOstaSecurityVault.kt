@@ -90,7 +90,7 @@ object AlOstaSecurityVault {
     }
 
     fun isTrustedWebViewOrigin(url: String?): Boolean {
-        if (url.isNullOrBlank()) return true
+        if (url.isNullOrBlank()) return false
         val clean = url.trim().lowercase(Locale.ROOT)
         return clean.startsWith("file:///android_asset/") || clean == "about:blank"
     }

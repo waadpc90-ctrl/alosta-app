@@ -22,6 +22,8 @@ object WorkerStepTracker : SensorEventListener {
     private const val KEY_GLOBAL_TRACKING = "global_active_tracking"
     private const val KEY_GLOBAL_WORKER_ID = "global_active_worker_id"
     private const val KEY_GLOBAL_SHIFT_DATE = "global_active_shift_date"
+    private const val KEY_GLOBAL_SHIFT_START_MS = "global_active_shift_start_ms"
+    private const val MAX_SHIFT_DURATION_MS = 14L * 60L * 60L * 1000L
     private const val IDLE_THRESHOLD_MS = 14 * 60 * 1000L
     private const val ACTIVE_WORK_MIN_SECONDS_REQUIRED = 8
     private const val ACTIVE_WORK_MIN_STEPS_REQUIRED = 8
@@ -112,6 +114,41 @@ object WorkerStepTracker : SensorEventListener {
 
     private fun todayKey(): String {
         return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+    }
+
+    /**
+     * Pure shift validity check supporting overnight shifts crossing 00:00 (up to 14 hours).
+     */
+    fun isShiftWindowValid(
+        savedDate: String,
+        savedStartMs: Long,
+        nowMs: Long,
+        today: String
+    ): Boolean {
+        if (savedStartMs > 0L) {
+            val elapsed = nowMs - savedStartMs
+            return elapsed in 0L until MAX_SHIFT_DURATION_MS
+        }
+        return savedDate.isNotBlank() && savedDate == today
+    }
+
+    private fun resolveActiveShiftDate(
+        prefs: android.content.SharedPreferences,
+        targetWorkerId: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): String {
+        val today = todayKey()
+        if (targetWorkerId.isBlank()) return today
+        val wasActive = prefs.getBoolean(KEY_GLOBAL_TRACKING, false)
+        val savedId = prefs.getString(KEY_GLOBAL_WORKER_ID, "").orEmpty().trim()
+        val savedDate = prefs.getString(KEY_GLOBAL_SHIFT_DATE, "").orEmpty().trim()
+        val savedStartMs = prefs.getLong(KEY_GLOBAL_SHIFT_START_MS, 0L)
+        if (wasActive && savedId == targetWorkerId && savedDate.isNotEmpty() &&
+            isShiftWindowValid(savedDate, savedStartMs, nowMs, today)
+        ) {
+            return savedDate
+        }
+        return today
     }
 
     private fun workerDayId(today: String, workerId: String): String {
@@ -405,6 +442,7 @@ object WorkerStepTracker : SensorEventListener {
         val ctx = context.applicationContext
         appContext = ctx
         val today = todayKey()
+        val now = System.currentTimeMillis()
         if (trackingEnabled && activeWorkerId.isNotEmpty()) {
             if (!isRegistered) start(ctx)
             return activeWorkerId
@@ -413,22 +451,25 @@ object WorkerStepTracker : SensorEventListener {
         val wasActive = prefs.getBoolean(KEY_GLOBAL_TRACKING, false)
         val savedId = prefs.getString(KEY_GLOBAL_WORKER_ID, "").orEmpty().trim()
         val savedDate = prefs.getString(KEY_GLOBAL_SHIFT_DATE, "").orEmpty().trim()
-        if (!wasActive || savedId.isEmpty() || savedDate != today) {
-            if (wasActive && savedDate.isNotEmpty() && savedDate != today) {
+        val savedStartMs = prefs.getLong(KEY_GLOBAL_SHIFT_START_MS, 0L)
+        if (!wasActive || savedId.isEmpty() || !isShiftWindowValid(savedDate, savedStartMs, now, today)) {
+            if (wasActive && savedDate.isNotEmpty() && !isShiftWindowValid(savedDate, savedStartMs, now, today)) {
                 prefs.edit()
                     .putBoolean(KEY_GLOBAL_TRACKING, false)
                     .remove(KEY_GLOBAL_WORKER_ID)
                     .remove(KEY_GLOBAL_SHIFT_DATE)
+                    .remove(KEY_GLOBAL_SHIFT_START_MS)
                     .apply()
             }
             return ""
         }
-        val hasExistingBaseline = prefs.getFloat(workerBaselineKey(today, savedId), -1f) >= 0f
+        val effectiveDate = savedDate.ifEmpty { today }
+        val hasExistingBaseline = prefs.getFloat(workerBaselineKey(effectiveDate, savedId), -1f) >= 0f
         activeWorkerId = savedId
         trackingEnabled = true
         rebaselineNeeded = !hasExistingBaseline
         resetCadenceFilter()
-        ensureCacheLoaded(prefs, today, savedId)
+        ensureCacheLoaded(prefs, effectiveDate, savedId)
         if (!isRegistered) {
             start(ctx)
         }
@@ -450,15 +491,19 @@ object WorkerStepTracker : SensorEventListener {
         val ctx = context.applicationContext
         appContext = ctx
         val prefs = ctx.getSharedPreferences(PREF_FILE, Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
         val today = todayKey()
         val cleanId = workerId.trim()
         if (!enabled || cleanId.isEmpty()) {
             val prevId = activeWorkerId.ifEmpty { prefs.getString(KEY_GLOBAL_WORKER_ID, "").orEmpty().trim() }
+            val prevShiftDate = prefs.getString(KEY_GLOBAL_SHIFT_DATE, "").orEmpty().trim().ifEmpty { today }
             val editor = prefs.edit()
                 .putBoolean(KEY_GLOBAL_TRACKING, false)
                 .remove(KEY_GLOBAL_WORKER_ID)
                 .remove(KEY_GLOBAL_SHIFT_DATE)
+                .remove(KEY_GLOBAL_SHIFT_START_MS)
             if (prevId.isNotEmpty()) {
+                editor.putBoolean(workerShiftActiveKey(prevShiftDate, prevId), false)
                 editor.putBoolean(workerShiftActiveKey(today, prevId), false)
             }
             editor.apply()
@@ -474,18 +519,28 @@ object WorkerStepTracker : SensorEventListener {
             return
         }
 
-        // Preserve existing hardware baseline when the app process restarts mid-shift on the same day
-        val wasShiftPersistedActive = prefs.getBoolean(workerShiftActiveKey(today, cleanId), false)
-        val hasExistingBaseline = prefs.getFloat(workerBaselineKey(today, cleanId), -1f) >= 0f
+        // Preserve existing shift date, start timestamp, and hardware baseline across process restarts & midnight
+        val prevWasActive = prefs.getBoolean(KEY_GLOBAL_TRACKING, false)
+        val prevWorkerId = prefs.getString(KEY_GLOBAL_WORKER_ID, "").orEmpty().trim()
+        val prevDate = prefs.getString(KEY_GLOBAL_SHIFT_DATE, "").orEmpty().trim()
+        val prevStartMs = prefs.getLong(KEY_GLOBAL_SHIFT_START_MS, 0L)
+        val resumingSameShift = prevWasActive && prevWorkerId == cleanId &&
+            prevDate.isNotEmpty() && isShiftWindowValid(prevDate, prevStartMs, now, today)
+        val effectiveDate = if (resumingSameShift) prevDate else today
+        val effectiveStartMs = if (resumingSameShift && prevStartMs > 0L) prevStartMs else now
+
+        val wasShiftPersistedActive = prefs.getBoolean(workerShiftActiveKey(effectiveDate, cleanId), false)
+        val hasExistingBaseline = prefs.getFloat(workerBaselineKey(effectiveDate, cleanId), -1f) >= 0f
         if (!trackingEnabled || activeWorkerId != cleanId) {
             rebaselineNeeded = !(wasShiftPersistedActive && hasExistingBaseline)
             resetCadenceFilter()
         }
         prefs.edit()
-            .putBoolean(workerShiftActiveKey(today, cleanId), true)
+            .putBoolean(workerShiftActiveKey(effectiveDate, cleanId), true)
             .putBoolean(KEY_GLOBAL_TRACKING, true)
             .putString(KEY_GLOBAL_WORKER_ID, cleanId)
-            .putString(KEY_GLOBAL_SHIFT_DATE, today)
+            .putString(KEY_GLOBAL_SHIFT_DATE, effectiveDate)
+            .putLong(KEY_GLOBAL_SHIFT_START_MS, effectiveStartMs)
             .apply()
         activeWorkerId = cleanId
         trackingEnabled = true
@@ -599,9 +654,9 @@ object WorkerStepTracker : SensorEventListener {
         if (workerId.isEmpty()) return
         val ctx = appContext ?: return
         val prefs = ctx.getSharedPreferences(PREF_FILE, Context.MODE_PRIVATE)
-        val today = todayKey()
-        val baseKey = workerBaselineKey(today, workerId)
         val now = System.currentTimeMillis()
+        val today = resolveActiveShiftDate(prefs, workerId, now)
+        val baseKey = workerBaselineKey(today, workerId)
 
         // Pause step & work-motion accumulation when confirmed outside the project site geofence
         if (!inSiteBounds) {
@@ -790,9 +845,9 @@ object WorkerStepTracker : SensorEventListener {
             flushHardwareSensor(context)
         }
         val prefs = context.applicationContext.getSharedPreferences(PREF_FILE, Context.MODE_PRIVATE)
-        val today = todayKey()
         val targetWorkerId = workerIdParam.trim().ifEmpty { activeWorkerId }
         val now = System.currentTimeMillis()
+        val today = resolveActiveShiftDate(prefs, targetWorkerId, now)
         val currentBucket = now / 60_000L
         pruneRollingBuckets(currentBucket)
 
@@ -870,8 +925,8 @@ object WorkerStepTracker : SensorEventListener {
     @Synchronized
     fun resetTodaySteps(context: Context, workerIdParam: String = ""): String {
         val prefs = context.getSharedPreferences(PREF_FILE, Context.MODE_PRIVATE)
-        val today = todayKey()
         val targetWorkerId = workerIdParam.trim().ifEmpty { activeWorkerId }
+        val today = resolveActiveShiftDate(prefs, targetWorkerId)
         rebaselineNeeded = true
         resetCadenceFilter()
         recentStepBuckets.clear()
