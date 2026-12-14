@@ -41,7 +41,7 @@ object AlOstaSecurityVault {
     fun encryptAtRest(plainText: String): String {
         if (plainText.isEmpty() || plainText.startsWith(ENCRYPTED_PREFIX)) return plainText
         return try {
-            val secretKey = getOrCreateAesKey() ?: return plainText
+            val secretKey = getOrCreateAesKey() ?: return ""
             val cipher = javax.crypto.Cipher.getInstance(TRANSFORMATION)
             cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, secretKey)
             val iv = cipher.iv
@@ -50,7 +50,7 @@ object AlOstaSecurityVault {
             val dataB64 = android.util.Base64.encodeToString(cipherBytes, android.util.Base64.NO_WRAP)
             "$ENCRYPTED_PREFIX$ivB64:$dataB64"
         } catch (_: Exception) {
-            plainText
+            ""
         }
     }
 

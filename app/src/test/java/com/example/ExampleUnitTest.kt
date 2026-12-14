@@ -73,6 +73,9 @@ class ExampleUnitTest {
 
         // Malformed encrypted payloads must return empty string rather than fake '{}' session JSON
         assertEquals("", AlOstaSecurityVault.decryptAtRest("ENC_GCM_V2:corrupted_without_colon"))
+
+        // Fail-closed encryption: when AndroidKeyStore is unavailable, never silently return plaintext
+        assertEquals("", AlOstaSecurityVault.encryptAtRest("sensitive_contractor_ledger_json"))
     }
 
     @Test

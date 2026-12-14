@@ -17,7 +17,7 @@
             if (l) l.style.display = 'none';
         })();
 
-        const APP_VERSION = "1.0.44";
+        const APP_VERSION = "1.0.46";
         const { useState, useEffect, useMemo, useRef } = React;
 
         const firebaseConfig = {
@@ -2990,10 +2990,24 @@
                 }
                 setDashAuthBusy(true);
                 setDashAuthErr('');
+                let stepName = 'auth';
                 try {
-                    const uid = (window.firebase && firebase.auth && firebase.auth().currentUser)
+                    // 0) Ensure Firebase Anonymous Auth is active before any Firestore write
+                    await db.ensureAuthBeforeWrite();
+                    let uid = (window.firebase && firebase.auth && firebase.auth().currentUser)
                         ? firebase.auth().currentUser.uid
-                        : (window.AlOstaSecurityGuard ? await window.AlOstaSecurityGuard.ensureFirebaseAuthUid() : null);
+                        : null;
+                    if (!uid && window.firebase && firebase.auth) {
+                        const cred = await firebase.auth().signInAnonymously();
+                        uid = cred && cred.user ? cred.user.uid : null;
+                    }
+                    if (!uid && window.AlOstaSecurityGuard) {
+                        uid = await window.AlOstaSecurityGuard.ensureFirebaseAuthUid();
+                    }
+                    if (!uid) {
+                        throw Object.assign(new Error('تعذر تفعيل جلسة المصادقة (Anonymous Auth)'), { code: 'auth/no-current-user' });
+                    }
+
                     const creds = AlOstaCrypto.buildProtectedCredentials(p1, 'platform_dashboard_admin', false);
                     const proofPack = buildAdminProofPack(p1);
                     const authPayload = {
@@ -3001,13 +3015,16 @@
                         proofSalt: proofPack.proofSalt,
                         adminProofVerifierHex: proofPack.adminProofVerifierHex,
                         claimedAt: new Date().toISOString(),
-                        claimedByUid: uid || 'admin_setup'
+                        claimedByUid: uid
                     };
-                    // 1) Write sealed dashboard_auth first (allowed once when !exists(dashboard_auth))
-                    await db.collection('settings').doc('dashboard_auth').set(authPayload, { merge: true });
+                    // 1) Create sealed dashboard_auth first (allowed once when !exists(dashboard_auth))
+                    stepName = 'dashboard_auth';
+                    await db.collection('settings').doc('dashboard_auth').set(authPayload);
                     // 2) Register verified platform_admins/{uid} with server-checked SHA-256 adminProof + verifierEpoch
+                    stepName = 'platform_admins';
                     await registerPlatformAdminUid(proofPack.adminProof, proofPack.adminProofVerifierHex, true);
                     // 3) Persist non-secret dashboard_state salt (writable now that UID is verified platform_admin)
+                    stepName = 'dashboard_state';
                     await db.collection('settings').doc('dashboard_state').set({
                         initialized: true,
                         proofSalt: proofPack.proofSalt,
@@ -3032,7 +3049,17 @@
                     setDashAuthState('unlocked');
                     addToast('🔐 تم تأمين لوحة التحكم بتحقق سحابي مشفر (SHA-256) بنجاح ✓');
                 } catch (err) {
-                    setDashAuthErr('تعذر حفظ كلمة مرور المدير، تحقق من الاتصال وصلاحيات Firestore.');
+                    const errCode = String((err && err.code) || 'unknown');
+                    const isPerm = errCode === 'permission-denied' || /insufficient permissions/i.test(String(err?.message || ''));
+                    if (stepName === 'auth') {
+                        setDashAuthErr(`⛔ تعذر الاتصال بمصادقة Firebase (تأكد من تفعيل Anonymous Sign-In والإنترنت). [${errCode}]`);
+                    } else if (stepName === 'dashboard_auth' && isPerm) {
+                        setDashAuthErr(`⛔ تم رفض حفظ الإعداد: إما أن قواعد firestore.rules الجديدة غير منشورة بعد في Firebase Console، أو يوجد مستند settings/dashboard_auth قديم يجب حذفه مرة واحدة من Firestore ثم إعادة المحاولة. [${stepName}: ${errCode}]`);
+                    } else if ((stepName === 'platform_admins' || stepName === 'dashboard_state') && isPerm) {
+                        setDashAuthErr(`⛔ يرجى نشر أحدث ملف firestore.rules في Firebase Console ← Firestore Database ← Rules ثم إعادة المحاولة. [${stepName}: ${errCode}]`);
+                    } else {
+                        setDashAuthErr(`تعذر حفظ كلمة مرور المدير، تحقق من الاتصال وصلاحيات Firestore. [${stepName}: ${errCode}]`);
+                    }
                 } finally {
                     setDashAuthBusy(false);
                 }
@@ -3214,12 +3241,15 @@
                         let savedUid = '';
                         try { savedUid = sessionStorage.getItem('alosta_dash_unlock_uid') || ''; } catch (e) {}
 
-                        // Check sealed non-secret dashboard_state first
+                        // Check sealed non-secret dashboard_state first (readable by any authenticated client)
                         let stateData = null;
+                        let stateReadError = null;
                         try {
                             const stSnap = await db.collection('settings').doc('dashboard_state').get();
                             if (stSnap && stSnap.exists) stateData = stSnap.data() || null;
-                        } catch (e) {}
+                        } catch (e) {
+                            stateReadError = e;
+                        }
                         if (cancelled) return;
 
                         if (stateData && stateData.initialized && stateData.proofSalt) {
@@ -3240,19 +3270,21 @@
                             return;
                         }
 
-                        // First-run setup check (if dashboard_auth exists, non-admin read throws permission-denied -> locked)
-                        const snap = await db.collection('settings').doc('dashboard_auth').get();
-                        if (cancelled) return;
-                        const data = (snap && snap.exists) ? (snap.data() || {}) : null;
-                        if (!data || !data.adminProofVerifierHex) {
+                        // If dashboard_state itself returned permission-denied, the latest firestore.rules are NOT published yet
+                        if (stateReadError) {
+                            const code = String((stateReadError && stateReadError.code) || '');
+                            if (code === 'permission-denied' || /insufficient permissions/i.test(String(stateReadError?.message || ''))) {
+                                setDashAuthErr('⚠️ قواعد الحماية الجديدة (firestore.rules) غير منشورة في Firebase Console بعد! انسخ ملف firestore.rules وانشره في Firestore Database ← Rules ثم أعد المحاولة.');
+                            }
                             setDashAuthDoc(null);
                             setDashAuthState('setup');
                             return;
                         }
-                        setDashAuthDoc(data);
-                        setDashAuthState('locked');
+
+                        // Fresh database (dashboard_state does not exist yet and read succeeded) -> go directly to first-time setup
+                        setDashAuthDoc(null);
+                        setDashAuthState('setup');
                     } catch (e) {
-                        // permission-denied on dashboard_auth means it is already sealed!
                         if (!cancelled) setDashAuthState('locked');
                     }
                 })();

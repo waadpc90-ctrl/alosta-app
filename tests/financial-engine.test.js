@@ -1,7 +1,10 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const path = require('node:path');
 const vm = require('node:vm');
+
+const ROOT = path.resolve(__dirname, '..');
 
 function loadModulesIntoSandbox() {
     const storage = new Map();
@@ -40,7 +43,7 @@ function loadModulesIntoSandbox() {
         'src/modules/indexeddb-vault.js'
     ];
     for (const f of files) {
-        vm.runInContext(fs.readFileSync(f, 'utf8'), ctx, { filename: f });
+        vm.runInContext(fs.readFileSync(path.join(ROOT, f), 'utf8'), ctx, { filename: f });
     }
     return sandbox;
 }

@@ -13,9 +13,7 @@ class AlOstaBootReceiver : BroadcastReceiver() {
         val ctx = context?.applicationContext ?: return
         val action = intent?.action ?: return
         if (action == Intent.ACTION_BOOT_COMPLETED ||
-            action == Intent.ACTION_MY_PACKAGE_REPLACED ||
-            action == "android.intent.action.QUICKBOOT_POWERON" ||
-            action == "com.htc.intent.action.QUICKBOOT_POWERON"
+            action == Intent.ACTION_MY_PACKAGE_REPLACED
         ) {
             try {
                 if (!ctx.packageName.contains("dashboard", ignoreCase = true)) {

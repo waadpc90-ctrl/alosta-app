@@ -1,21 +1,24 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# Production R8 / ProGuard rules for AlOsta (الأسطة)
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+# Keep all @JavascriptInterface methods exposed to the bundled WebView
+-keepclassmembers class com.example.AndroidAppBridge {
+    @android.webkit.JavascriptInterface <methods>;
+}
+-keepattributes *Annotation*
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# Keep Android Manifest components (Activity, Services, BroadcastReceiver)
+-keep class com.example.MainActivity { *; }
+-keep class com.example.WorkerShiftMonitorService { *; }
+-keep class com.example.AlOstaBackgroundNotifierService { *; }
+-keep class com.example.AlOstaBootReceiver { *; }
+-keep class com.example.BuildConfig { *; }
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# Keep AndroidX & WebView reflection targets
+-keep class android.webkit.JavascriptInterface { *; }
+-dontwarn org.conscrypt.**
+-dontwarn org.openjsse.**
+-dontwarn org.bouncycastle.**
+
+# Preserve stack trace line numbers while obfuscating class/member names
+-keepattributes SourceFile,LineNumberTable
+-renamesourcefileattribute SourceFile

@@ -121,10 +121,15 @@ class ExampleRobolectricTest {
         trustedBridge.saveLocalDb(samplePayload)
         assertEquals(samplePayload, trustedBridge.loadLocalDb())
 
-        // Simulate untrusted external URL loaded into WebView: bridge must block access
+        // Simulate untrusted external URL loaded into WebView: bridge must block all privileged methods
         webView.loadUrl("https://evil-attacker.example.com/exploit.html")
         assertEquals("{}", trustedBridge.loadLocalDb())
         assertEquals("", trustedBridge.hashCredential("secret", "salt"))
+        assertFalse(trustedBridge.installDownloadedApk())
+        assertEquals("", trustedBridge.exportAndShareApk())
+        assertEquals("", trustedBridge.getClipboardText())
+        assertEquals("", trustedBridge.getNativeLocation())
+        assertEquals("{}", trustedBridge.getAppPackageInfo())
         trustedBridge.saveLocalDb("""{"hijacked":true}""")
 
         // Restore trusted asset origin and verify hijacked write was blocked

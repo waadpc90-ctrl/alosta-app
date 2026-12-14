@@ -275,11 +275,13 @@ class AndroidAppBridge(
 
     @JavascriptInterface
     fun installDownloadedApk(): Boolean {
+        if (!isTrustedCallerOrigin()) return false
         return AlOstaApkUpdater.launchPackageInstaller(context, webViewProvider = webViewProvider)
     }
 
     @JavascriptInterface
     fun openExternalUpdateUrl(apkUrl: String?) {
+        if (!isTrustedCallerOrigin()) return
         val sanitized = AlOstaApkUpdater.sanitizeInputUrl(apkUrl ?: "")
         if (sanitized.isBlank() || !AlOstaSecurityVault.isSafeExternalHttpUrl(sanitized)) return
         AlOstaApkUpdater.openInExternalBrowser(context, sanitized)
@@ -295,11 +297,13 @@ class AndroidAppBridge(
 
     @JavascriptInterface
     fun exportAndShareApk(): String {
+        if (!isTrustedCallerOrigin()) return ""
         return AlOstaApkUpdater.exportAndShareCurrentApk(context)
     }
 
     @JavascriptInterface
     fun getAppPackageInfo(): String {
+        if (!isTrustedCallerOrigin()) return "{}"
         val isDash = context.packageName.contains("dashboard", ignoreCase = true)
         val lastUpdateTime = AlOstaApkUpdater.getInstalledLastUpdateTime(context)
         val firstInstallTime = AlOstaApkUpdater.getInstalledFirstInstallTime(context)
@@ -308,6 +312,7 @@ class AndroidAppBridge(
 
     @JavascriptInterface
     fun printPage() {
+        if (!isTrustedCallerOrigin()) return
         mainHandler.post {
             val webView = webViewProvider() ?: return@post
             try {
@@ -323,7 +328,7 @@ class AndroidAppBridge(
 
     @JavascriptInterface
     fun copyText(text: String?) {
-        if (text == null) return
+        if (text == null || !isTrustedCallerOrigin()) return
         mainHandler.post {
             try {
                 val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -335,6 +340,7 @@ class AndroidAppBridge(
 
     @JavascriptInterface
     fun getClipboardText(): String {
+        if (!isTrustedCallerOrigin()) return ""
         return try {
             var result = ""
             if (Looper.myLooper() == Looper.getMainLooper()) {
@@ -460,7 +466,7 @@ class AndroidAppBridge(
 
     @JavascriptInterface
     fun showNotification(title: String?, body: String?) {
-        if (title.isNullOrBlank() && body.isNullOrBlank()) return
+        if (!isTrustedCallerOrigin() || (title.isNullOrBlank() && body.isNullOrBlank())) return
         mainHandler.post {
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -518,6 +524,7 @@ class AndroidAppBridge(
 
     @JavascriptInterface
     fun hasNotificationPermission(): Boolean {
+        if (!isTrustedCallerOrigin()) return false
         return try {
             val mgr = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
             val enabledInSystem = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
@@ -539,6 +546,7 @@ class AndroidAppBridge(
 
     @JavascriptInterface
     fun openNotificationSettings() {
+        if (!isTrustedCallerOrigin()) return
         mainHandler.post {
             try {
                 val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -589,15 +597,18 @@ class AndroidAppBridge(
     }
 
     @JavascriptInterface
-    fun isBatteryOptimizationIgnored(): Boolean = AlOstaBackgroundNotifier.isBatteryOptimizationIgnored(context)
+    fun isBatteryOptimizationIgnored(): Boolean =
+        isTrustedCallerOrigin() && AlOstaBackgroundNotifier.isBatteryOptimizationIgnored(context)
 
     @JavascriptInterface
     fun openBatteryOptimizationSettings() {
+        if (!isTrustedCallerOrigin()) return
         mainHandler.post { AlOstaBackgroundNotifier.openBatteryOptimizationSettings(context) }
     }
 
     @JavascriptInterface
     fun setThemeMode(mode: String?) {
+        if (!isTrustedCallerOrigin()) return
         mainHandler.post {
             onThemeModeChange(mode == "dark")
         }
@@ -629,6 +640,7 @@ class AndroidAppBridge(
         localDbExecutor.execute {
             try {
                 val encrypted = AlOstaSecurityVault.encryptAtRest(json)
+                if (encrypted.isBlank()) return@execute
                 val prefs = appCtx.getSharedPreferences("al_osta_local_db", Context.MODE_PRIVATE)
                 prefs.edit().putString("db_json", encrypted).apply()
             } catch (_: Exception) {
@@ -654,46 +666,41 @@ class AndroidAppBridge(
         return AlOstaSecurityVault.pbkdf2Hash(secret, salt ?: "")
     }
 
+    private val emptyStepMetrics = """{"steps":0,"distanceMeters":0,"calories":0,"effortScore":0,"effortStars":0,"sensorActive":false}"""
+
     @SuppressLint("MissingPermission")
     @JavascriptInterface
-    fun getNativeLocation(): String = AlOstaLocationManager.getBestLocationJson(context)
+    fun getNativeLocation(): String = if (isTrustedCallerOrigin()) AlOstaLocationManager.getBestLocationJson(context) else ""
 
     @JavascriptInterface
-    fun startSiteLocationLock() { runCatching { AlOstaLocationManager.startPrecisionSiteLock(context) } }
+    fun startSiteLocationLock() { if (isTrustedCallerOrigin()) runCatching { AlOstaLocationManager.startPrecisionSiteLock(context) } }
 
     @JavascriptInterface
-    fun getSiteLocationLockJson(): String = runCatching { AlOstaLocationManager.getPrecisionSiteLockJson(context) }.getOrDefault("")
+    fun getSiteLocationLockJson(): String = if (isTrustedCallerOrigin()) runCatching { AlOstaLocationManager.getPrecisionSiteLockJson(context) }.getOrDefault("") else ""
 
     @JavascriptInterface
-    fun stopSiteLocationLock() { runCatching { AlOstaLocationManager.stopPrecisionSiteLock(context) } }
+    fun stopSiteLocationLock() { if (isTrustedCallerOrigin()) runCatching { AlOstaLocationManager.stopPrecisionSiteLock(context) } }
 
     @JavascriptInterface
-    fun setGpsTrackingActive(enabled: Boolean) { runCatching { AlOstaLocationManager.setShiftTracking(context, enabled) } }
+    fun setGpsTrackingActive(enabled: Boolean) { if (isTrustedCallerOrigin()) runCatching { AlOstaLocationManager.setShiftTracking(context, enabled) } }
 
     @JavascriptInterface
-    fun setShiftGeofenceConfig(jsonConfig: String?) {
-        if (isTrustedCallerOrigin()) runCatching { WorkerGeofenceMonitor.configureFromJson(context, jsonConfig) }
-    }
+    fun setShiftGeofenceConfig(jsonConfig: String?) { if (isTrustedCallerOrigin()) runCatching { WorkerGeofenceMonitor.configureFromJson(context, jsonConfig) } }
 
     @JavascriptInterface
-    fun setShiftTelemetryConfig(jsonConfig: String?) {
-        if (isTrustedCallerOrigin()) runCatching { WorkerTelemetrySyncManager.configureFromJson(context, jsonConfig) }
-    }
+    fun setShiftTelemetryConfig(jsonConfig: String?) { if (isTrustedCallerOrigin()) runCatching { WorkerTelemetrySyncManager.configureFromJson(context, jsonConfig) } }
 
     @JavascriptInterface
-    fun markLeftSiteAlertSent(attendanceId: String?) {
-        if (isTrustedCallerOrigin() && !attendanceId.isNullOrBlank()) runCatching { WorkerGeofenceMonitor.markAlertSentFromJs(context, attendanceId) }
-    }
+    fun markLeftSiteAlertSent(attendanceId: String?) { if (isTrustedCallerOrigin() && !attendanceId.isNullOrBlank()) runCatching { WorkerGeofenceMonitor.markAlertSentFromJs(context, attendanceId) } }
 
     @JavascriptInterface
-    fun wasLeftSiteAlertSent(attendanceId: String?): Boolean =
-        isTrustedCallerOrigin() && !attendanceId.isNullOrBlank() && runCatching { WorkerGeofenceMonitor.wasAlertRecentlySent(context, attendanceId) }.getOrDefault(false)
+    fun wasLeftSiteAlertSent(attendanceId: String?): Boolean = isTrustedCallerOrigin() && !attendanceId.isNullOrBlank() && runCatching { WorkerGeofenceMonitor.wasAlertRecentlySent(context, attendanceId) }.getOrDefault(false)
 
     @JavascriptInterface
-    fun setStepTrackingState(enabled: Boolean, workerId: String) { runCatching { WorkerStepTracker.setTrackingState(context, enabled, workerId) } }
+    fun setStepTrackingState(enabled: Boolean, workerId: String) { if (isTrustedCallerOrigin()) runCatching { WorkerStepTracker.setTrackingState(context, enabled, workerId) } }
 
     @JavascriptInterface
-    fun setStepSiteBounds(inBounds: Boolean) { runCatching { WorkerStepTracker.setInSiteBounds(inBounds) } }
+    fun setStepSiteBounds(inBounds: Boolean) { if (isTrustedCallerOrigin()) runCatching { WorkerStepTracker.setInSiteBounds(inBounds) } }
 
     @JavascriptInterface
     fun requestActivityPermission() {
@@ -713,23 +720,20 @@ class AndroidAppBridge(
     }
 
     @JavascriptInterface
-    fun getWorkerSteps(): String = runCatching { WorkerStepTracker.getStepMetricsJson(context) }
-        .getOrDefault("""{"steps":0,"distanceMeters":0,"calories":0,"effortScore":0,"effortStars":0,"sensorActive":false}""")
+    fun getWorkerSteps(): String = if (isTrustedCallerOrigin()) runCatching { WorkerStepTracker.getStepMetricsJson(context) }.getOrDefault(emptyStepMetrics) else emptyStepMetrics
 
     @JavascriptInterface
-    fun getWorkerStepsForId(workerId: String): String = runCatching { WorkerStepTracker.getStepMetricsJson(context, workerId) }
-        .getOrDefault("""{"steps":0,"distanceMeters":0,"calories":0,"effortScore":0,"effortStars":0,"sensorActive":false}""")
+    fun getWorkerStepsForId(workerId: String): String = if (isTrustedCallerOrigin()) runCatching { WorkerStepTracker.getStepMetricsJson(context, workerId) }.getOrDefault(emptyStepMetrics) else emptyStepMetrics
 
     @JavascriptInterface
-    fun resetDailySteps(): String = runCatching { WorkerStepTracker.resetTodaySteps(context) }
-        .getOrDefault("""{"steps":0,"distanceMeters":0,"calories":0,"effortScore":0,"effortStars":0,"sensorActive":false}""")
+    fun resetDailySteps(): String = if (isTrustedCallerOrigin()) runCatching { WorkerStepTracker.resetTodaySteps(context) }.getOrDefault(emptyStepMetrics) else emptyStepMetrics
 
     @JavascriptInterface
-    fun resetDailyStepsForId(workerId: String): String = runCatching { WorkerStepTracker.resetTodaySteps(context, workerId) }
-        .getOrDefault("""{"steps":0,"distanceMeters":0,"calories":0,"effortScore":0,"effortStars":0,"sensorActive":false}""")
+    fun resetDailyStepsForId(workerId: String): String = if (isTrustedCallerOrigin()) runCatching { WorkerStepTracker.resetTodaySteps(context, workerId) }.getOrDefault(emptyStepMetrics) else emptyStepMetrics
 
     @JavascriptInterface
     fun triggerHaptic() {
+        if (!isTrustedCallerOrigin()) return
         mainHandler.post {
             try {
                 webViewProvider()?.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
@@ -740,6 +744,7 @@ class AndroidAppBridge(
 
     @JavascriptInterface
     fun saveBase64ImageToDevice(base64Data: String, fileName: String): Boolean {
+        if (!isTrustedCallerOrigin()) return false
         return try {
             val cleanBase64 = base64Data.substringAfter("base64,", base64Data).trim()
             if (cleanBase64.isEmpty()) return false
@@ -790,6 +795,7 @@ class AndroidAppBridge(
 
     @JavascriptInterface
     fun loadCompiledJs(cacheKey: String): String {
+        if (!isTrustedCallerOrigin()) return ""
         return try {
             val safeKey = cacheKey.replace(Regex("[^a-zA-Z0-9._-]"), "_")
             val cacheDir = java.io.File(context.filesDir, "jsx_compiled_cache")
@@ -806,7 +812,7 @@ class AndroidAppBridge(
 
     @JavascriptInterface
     fun saveCompiledJs(cacheKey: String, code: String) {
-        if (code.isBlank()) return
+        if (code.isBlank() || !isTrustedCallerOrigin()) return
         Thread {
             try {
                 val safeKey = cacheKey.replace(Regex("[^a-zA-Z0-9._-]"), "_")
@@ -1266,9 +1272,5 @@ private fun checkIsOnline(context: Context): Boolean {
     val network = cm.activeNetwork ?: return false
     val capabilities = cm.getNetworkCapabilities(network) ?: return false
     return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-}
-
-class DashboardActivity : MainActivity() {
-    override val isDashboardMode: Boolean = true
 }
 

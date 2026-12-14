@@ -1,0 +1,233 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // =========================================================================
+    // AlOsta Zero-Trust Ownership Rules (For Firebase Blaze + Cloud Functions)
+    // Deploy alongside firebase-blaze-upgrade/functions-index.js once upgraded
+    // to Firebase Blaze so every client signs in with Custom Claims:
+    //   - Contractor: { role: 'contractor', adminId: '<docId>' }
+    //   - Worker:     { role: 'worker', workerId: '<docId>', adminId: '<docId>' }
+    //   - Store:      { role: 'store', storeId: '<docId>' }
+    //   - Platform:   { role: 'platform_admin', platformAdmin: true }
+    // =========================================================================
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.uid != null;
+    }
+
+    function isPlatformAdmin() {
+      return isSignedIn() && request.auth.token.platformAdmin == true;
+    }
+
+    function isContractor(adminId) {
+      return isSignedIn() &&
+             request.auth.token.role == 'contractor' &&
+             request.auth.token.adminId == adminId;
+    }
+
+    function isWorker(workerId) {
+      return isSignedIn() &&
+             request.auth.token.role == 'worker' &&
+             request.auth.token.workerId == workerId;
+    }
+
+    function isWorkerOfAdmin(adminId) {
+      return isSignedIn() &&
+             request.auth.token.role == 'worker' &&
+             request.auth.token.adminId == adminId;
+    }
+
+    function isStoreOwner(storeId) {
+      return isSignedIn() &&
+             request.auth.token.role == 'store' &&
+             request.auth.token.storeId == storeId;
+    }
+
+    function isValidPayloadSize() {
+      return request.resource.data.keys().size() <= 150;
+    }
+
+    function doesNotModifyProtectedPlanFields() {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+        'isPro', 'isVerifiedPro', 'isVipStore', 'subscriptionExpiresAt',
+        'subscriptionPlanType', 'subscriptionPlanLabel', 'passwordHash', 'passwordSalt'
+      ]);
+    }
+
+    // Settings & Announcements
+    match /settings/app_config {
+      allow read: if true;
+      allow write: if isPlatformAdmin() && isValidPayloadSize();
+    }
+
+    match /settings/{docId} {
+      allow read, write: if isPlatformAdmin();
+    }
+
+    match /announcements/{annId} {
+      allow read: if isSignedIn();
+      allow write: if isPlatformAdmin() && isValidPayloadSize();
+    }
+
+    // Contractors (strict per-contractor isolation)
+    match /admins/{adminId} {
+      allow read: if isPlatformAdmin() || isContractor(adminId) || isWorkerOfAdmin(adminId);
+      allow create: if isPlatformAdmin();
+      allow update: if isPlatformAdmin() || (isContractor(adminId) && isValidPayloadSize() && doesNotModifyProtectedPlanFields());
+      allow delete: if isPlatformAdmin();
+    }
+
+    // Workers (contractor owns their crew; worker accesses own profile)
+    match /workers/{workerId} {
+      allow read: if isPlatformAdmin() ||
+                     isWorker(workerId) ||
+                     isContractor(resource.data.adminId) ||
+                     (isSignedIn() && resource.data.isPublicMarket == true);
+      allow create: if isPlatformAdmin() || (isContractor(request.resource.data.adminId) && isValidPayloadSize());
+      allow update: if isPlatformAdmin() ||
+                       ((isContractor(resource.data.adminId) || isWorker(workerId)) &&
+                        isValidPayloadSize() && doesNotModifyProtectedPlanFields());
+      allow delete: if isPlatformAdmin() || isContractor(resource.data.adminId);
+    }
+
+    // Worker Telemetry Crew Board (strictly owner contractor & their workers)
+    match /worker_telemetry/{docId} {
+      allow read: if isPlatformAdmin() ||
+                     isContractor(resource.data.adminId) ||
+                     isWorkerOfAdmin(resource.data.adminId);
+      allow create, update: if isPlatformAdmin() ||
+                               (isValidPayloadSize() && (
+                                 isContractor(request.resource.data.adminId) ||
+                                 isWorkerOfAdmin(request.resource.data.adminId)
+                               ));
+      allow delete: if isPlatformAdmin() || isContractor(resource.data.adminId);
+    }
+
+    // Projects (contractor owns all; worker reads strictly assigned projects)
+    match /projects/{projectId} {
+      allow read: if isPlatformAdmin() ||
+                     isContractor(resource.data.adminId) ||
+                     (isSignedIn() && request.auth.token.role == 'worker' &&
+                      resource.data.workerIds is list &&
+                      request.auth.token.workerId in resource.data.workerIds);
+      allow create: if isPlatformAdmin() || (isContractor(request.resource.data.adminId) && isValidPayloadSize());
+      allow update: if isPlatformAdmin() || (isContractor(resource.data.adminId) && isValidPayloadSize());
+      allow delete: if isPlatformAdmin() || isContractor(resource.data.adminId);
+    }
+
+    // Contractor-owned financial ledgers (strict zero cross-tenant access)
+    match /payments/{payId} {
+      allow read: if isPlatformAdmin() || isContractor(resource.data.adminId);
+      allow create: if isPlatformAdmin() || (isContractor(request.resource.data.adminId) && isValidPayloadSize());
+      allow update, delete: if isPlatformAdmin() || isContractor(resource.data.adminId);
+    }
+
+    match /expenses/{expId} {
+      allow read: if isPlatformAdmin() ||
+                     isContractor(resource.data.adminId) ||
+                     (isSignedIn() && resource.data.paidByWorkerId == request.auth.token.workerId);
+      allow create: if isPlatformAdmin() ||
+                       (isValidPayloadSize() && (
+                         isContractor(request.resource.data.adminId) ||
+                         (isWorkerOfAdmin(request.resource.data.adminId) &&
+                          request.resource.data.paidByWorkerId == request.auth.token.workerId)
+                       ));
+      allow update, delete: if isPlatformAdmin() || isContractor(resource.data.adminId);
+    }
+
+    match /advances/{advId} {
+      allow read: if isPlatformAdmin() ||
+                     isContractor(resource.data.adminId) ||
+                     isWorker(resource.data.workerId);
+      allow create: if isPlatformAdmin() || (isContractor(request.resource.data.adminId) && isValidPayloadSize());
+      allow update, delete: if isPlatformAdmin() || isContractor(resource.data.adminId);
+    }
+
+    match /attendance/{attId} {
+      allow read: if isPlatformAdmin() ||
+                     isContractor(resource.data.adminId) ||
+                     isWorker(resource.data.workerId);
+      allow create: if isPlatformAdmin() ||
+                       (isValidPayloadSize() && (
+                         isContractor(request.resource.data.adminId) ||
+                         (isWorker(request.resource.data.workerId) && isWorkerOfAdmin(request.resource.data.adminId))
+                       ));
+      allow update: if isPlatformAdmin() ||
+                       (isValidPayloadSize() && (
+                         isContractor(resource.data.adminId) ||
+                         isWorker(resource.data.workerId)
+                       ));
+      allow delete: if isPlatformAdmin() || isContractor(resource.data.adminId);
+    }
+
+    match /monthly_snapshots/{snapId} {
+      allow read: if isPlatformAdmin() || isContractor(resource.data.adminId);
+      allow create: if isPlatformAdmin() || (isContractor(request.resource.data.adminId) && isValidPayloadSize());
+      allow update, delete: if isPlatformAdmin() || isContractor(resource.data.adminId);
+    }
+
+    match /notifications/{notifId} {
+      allow read: if isPlatformAdmin() ||
+                     isContractor(resource.data.adminId) ||
+                     isWorker(resource.data.workerId);
+      allow create: if isSignedIn() && isValidPayloadSize();
+      allow update, delete: if isPlatformAdmin() || isContractor(resource.data.adminId) || isWorker(resource.data.workerId);
+    }
+
+    match /ratings/{ratingId} {
+      allow read: if isSignedIn();
+      allow create: if isPlatformAdmin() || (isContractor(request.resource.data.adminId) && isValidPayloadSize());
+      allow update, delete: if isPlatformAdmin() || isContractor(resource.data.adminId);
+    }
+
+    match /market_requests/{reqId} {
+      allow read: if isPlatformAdmin() || isContractor(resource.data.adminId) || isWorker(resource.data.workerId);
+      allow create, update: if isSignedIn() && isValidPayloadSize() &&
+                               (isContractor(request.resource.data.adminId) || isWorker(request.resource.data.workerId));
+      allow delete: if isPlatformAdmin() || isContractor(resource.data.adminId) || isWorker(resource.data.workerId);
+    }
+
+    match /job_ads/{adId} {
+      allow read: if isSignedIn();
+      allow create: if isPlatformAdmin() || (isContractor(request.resource.data.adminId) && isValidPayloadSize());
+      allow update, delete: if isPlatformAdmin() || isContractor(resource.data.adminId);
+    }
+
+    match /stores/{storeId} {
+      allow read: if isSignedIn();
+      allow create, delete: if isPlatformAdmin();
+      allow update: if isPlatformAdmin() || (isStoreOwner(storeId) && isValidPayloadSize() && doesNotModifyProtectedPlanFields());
+    }
+
+    match /store_products/{prodId} {
+      allow read: if isSignedIn();
+      allow create, update, delete: if isPlatformAdmin() || isStoreOwner(request.resource.data.storeId);
+    }
+
+    match /store_orders/{orderId} {
+      allow read: if isPlatformAdmin() ||
+                     isContractor(resource.data.adminId) ||
+                     isStoreOwner(resource.data.storeId);
+      allow create: if isPlatformAdmin() || (isContractor(request.resource.data.adminId) && isValidPayloadSize());
+      allow update: if isPlatformAdmin() || isContractor(resource.data.adminId) || isStoreOwner(resource.data.storeId);
+      allow delete: if isPlatformAdmin();
+    }
+
+    match /media_blobs/{blobId} {
+      allow read: if isSignedIn();
+      allow create, update: if isSignedIn() && isValidPayloadSize();
+      allow delete: if isPlatformAdmin();
+    }
+
+    // Append-only audit logs (strictly readable by owner contractor or platform admin)
+    match /audit_logs/{logId} {
+      allow read: if isPlatformAdmin() || isContractor(resource.data.adminId);
+      allow create: if isPlatformAdmin() || (isContractor(request.resource.data.adminId) && isValidPayloadSize());
+      allow update, delete: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
