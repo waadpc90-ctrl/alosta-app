@@ -36,6 +36,9 @@ object AlOstaBackgroundNotifier {
     private const val KEY_ID_TOKEN = "fb_id_token"
     private const val KEY_REFRESH_TOKEN = "fb_refresh_token"
     private const val KEY_TOKEN_EXPIRES_AT = "fb_token_expires_at"
+    private const val KEY_USER_ID_TOKEN = "fb_user_id_token_enc"
+    private const val KEY_USER_REFRESH_TOKEN = "fb_user_refresh_token_enc"
+    private const val KEY_USER_TOKEN_EXPIRES_AT = "fb_user_token_expires_at"
     private const val KEY_LAST_GLOBAL_CHECK = "last_global_check_ms"
     private const val KEY_SEEN_IDS = "seen_notif_ids"
     private const val KEY_LAST_OTA_KEY = "last_ota_notified_key"
@@ -89,11 +92,40 @@ object AlOstaBackgroundNotifier {
         schedulePeriodicCheck(context, forceReschedule = profileChanged)
     }
 
+    fun saveUserAuthToken(context: Context, idToken: String?, refreshToken: String?) {
+        if (context.packageName.contains("dashboard", ignoreCase = true)) return
+        val cleanId = idToken?.trim().orEmpty()
+        val cleanRefresh = refreshToken?.trim().orEmpty()
+        if (cleanId.isEmpty() && cleanRefresh.isEmpty()) return
+        try {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val editor = prefs.edit()
+            if (cleanId.isNotEmpty()) {
+                val encId = AlOstaSecurityVault.encryptAtRest(cleanId)
+                if (encId.isNotBlank()) {
+                    editor.putString(KEY_USER_ID_TOKEN, encId)
+                    editor.putLong(KEY_USER_TOKEN_EXPIRES_AT, System.currentTimeMillis() + 50L * 60L * 1000L)
+                }
+            }
+            if (cleanRefresh.isNotEmpty()) {
+                val encRef = AlOstaSecurityVault.encryptAtRest(cleanRefresh)
+                if (encRef.isNotBlank()) {
+                    editor.putString(KEY_USER_REFRESH_TOKEN, encRef)
+                }
+            }
+            editor.apply()
+        } catch (_: Exception) {
+        }
+    }
+
     fun clearUserSession(context: Context) {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit()
             .putString(KEY_ROLE, "guest")
             .remove(KEY_USER_ID)
+            .remove(KEY_USER_ID_TOKEN)
+            .remove(KEY_USER_REFRESH_TOKEN)
+            .remove(KEY_USER_TOKEN_EXPIRES_AT)
             .putInt(KEY_QUICK_CHAIN_STEP, 0)
             .apply()
     }
@@ -378,7 +410,7 @@ object AlOstaBackgroundNotifier {
         // 2) Check Personal Notifications & Market Requests (every poll when signed in)
         var allNetworkOk = true
         if (userId.isNotEmpty() && (role == "contractor" || role == "worker")) {
-            val idToken = getOrRefreshAnonymousIdToken(prefs, apiKey)
+            val idToken = getOrRefreshActiveIdToken(prefs, apiKey)
             if (idToken == null) {
                 allNetworkOk = false
             } else {
@@ -603,23 +635,13 @@ object AlOstaBackgroundNotifier {
             val mergedDocs = LinkedHashMap<String, JSONObject>()
             var networkOk = false
             if (role == "contractor") {
-                // Primary zero-index unread inbox (never truncated by historical approved/read notifications!)
-                val (inboxOk, inboxDocs) = runFieldEqualQuery(
-                    projectId, idToken, "notifications", "adminInboxKey", "${userId}__unread", 30
-                )
-                if (inboxOk) networkOk = true
-                for ((docId, fields) in inboxDocs) {
-                    mergedDocs[docId] = fields
-                }
-                // Backward-compatible fallback for workers running older APKs (generous limit=60)
-                val (legacyOk, legacyDocs) = runFieldEqualQuery(
+                // v1.0.49 ownership rules require filtering by adminId so Firestore can prove adminAccess(resource.data.adminId)
+                val (adminOk, adminDocs) = runFieldEqualQuery(
                     projectId, idToken, "notifications", "adminId", userId, 60
                 )
-                if (legacyOk) networkOk = true
-                for ((docId, fields) in legacyDocs) {
-                    if (!mergedDocs.containsKey(docId)) {
-                        mergedDocs[docId] = fields
-                    }
+                if (adminOk) networkOk = true
+                for ((docId, fields) in adminDocs) {
+                    mergedDocs[docId] = fields
                 }
             } else {
                 val (workerOk, workerDocs) = runFieldEqualQuery(
@@ -874,6 +896,51 @@ object AlOstaBackgroundNotifier {
         return null
     }
 
+    private fun getOrRefreshActiveIdToken(prefs: android.content.SharedPreferences, apiKey: String): String? {
+        val nowMs = System.currentTimeMillis()
+        val encUserIdToken = prefs.getString(KEY_USER_ID_TOKEN, "")?.trim().orEmpty()
+        val userExpiresAt = prefs.getLong(KEY_USER_TOKEN_EXPIRES_AT, 0L)
+        if (encUserIdToken.isNotEmpty() && nowMs < (userExpiresAt - 120_000L)) {
+            val decId = AlOstaSecurityVault.decryptAtRest(encUserIdToken).trim()
+            if (decId.isNotEmpty()) return decId
+        }
+
+        val encUserRefresh = prefs.getString(KEY_USER_REFRESH_TOKEN, "")?.trim().orEmpty()
+        if (encUserRefresh.isNotEmpty()) {
+            val userRefresh = AlOstaSecurityVault.decryptAtRest(encUserRefresh).trim()
+            if (userRefresh.isNotEmpty()) {
+                try {
+                    val refreshUrl = "https://securetoken.googleapis.com/v1/token?key=$apiKey"
+                    val payload = JSONObject()
+                        .put("grant_type", "refresh_token")
+                        .put("refresh_token", userRefresh)
+                    val resp = httpPostJson(refreshUrl, payload.toString(), null)
+                    if (resp != null) {
+                        val json = JSONObject(resp)
+                        val newId = json.optString("id_token", "")
+                        val newRefresh = json.optString("refresh_token", userRefresh)
+                        val expSec = json.optString("expires_in", "3600").toLongOrNull() ?: 3600L
+                        if (newId.isNotBlank()) {
+                            val encNewId = AlOstaSecurityVault.encryptAtRest(newId)
+                            val encNewRef = AlOstaSecurityVault.encryptAtRest(newRefresh)
+                            val ed = prefs.edit()
+                            if (encNewId.isNotBlank()) {
+                                ed.putString(KEY_USER_ID_TOKEN, encNewId)
+                                ed.putLong(KEY_USER_TOKEN_EXPIRES_AT, nowMs + expSec * 1000L)
+                            }
+                            if (encNewRef.isNotBlank()) ed.putString(KEY_USER_REFRESH_TOKEN, encNewRef)
+                            ed.apply()
+                            return newId
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        return getOrRefreshAnonymousIdToken(prefs, apiKey)
+    }
+
     internal fun getFirebaseRestCredentials(
         context: Context,
         fallbackProjectId: String = "",
@@ -886,7 +953,7 @@ object AlOstaBackgroundNotifier {
         if (prefs.getString(KEY_PROJECT_ID, "").isNullOrBlank() && projectId.isNotBlank()) {
             prefs.edit().putString(KEY_PROJECT_ID, projectId).putString(KEY_API_KEY, apiKey).apply()
         }
-        val token = getOrRefreshAnonymousIdToken(prefs, apiKey) ?: return null
+        val token = getOrRefreshActiveIdToken(prefs, apiKey) ?: return null
         return Pair(projectId, token)
     }
 

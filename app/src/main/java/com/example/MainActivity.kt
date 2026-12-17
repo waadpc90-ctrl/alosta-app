@@ -592,6 +592,11 @@ class AndroidAppBridge(
     }
 
     @JavascriptInterface
+    fun syncNativeAuthToken(idToken: String?, refreshToken: String?) {
+        if (isTrustedCallerOrigin()) AlOstaBackgroundNotifier.saveUserAuthToken(context, idToken, refreshToken)
+    }
+
+    @JavascriptInterface
     fun markNotificationSeen(dedupeKey: String?) {
         if (isTrustedCallerOrigin()) AlOstaBackgroundNotifier.markNotificationSeen(context, dedupeKey)
     }

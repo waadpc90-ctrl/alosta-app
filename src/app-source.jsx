@@ -18130,11 +18130,25 @@
                         unsubRelay = AlOstaInstantPush.subscribeLiveRelay(role, accId);
                     }
                 } catch (e) {}
+                let unsubIdToken = () => {};
+                try {
+                    if (window.firebase && firebase.auth && window.AndroidApp && typeof window.AndroidApp.syncNativeAuthToken === 'function') {
+                        const pushToken = (u) => {
+                            if (!u || u.isAnonymous) return;
+                            u.getIdToken().then((tok) => {
+                                if (tok) window.AndroidApp.syncNativeAuthToken(tok, String(u.refreshToken || ''));
+                            }).catch(() => {});
+                        };
+                        pushToken(firebase.auth().currentUser);
+                        unsubIdToken = firebase.auth().onIdTokenChanged(pushToken);
+                    }
+                } catch (e) {}
                 if (s && db && window.AlOstaSecurityGuard && accId) {
                     window.AlOstaSecurityGuard.bindSessionToAuthUid(db, s.type, accId).catch(() => {});
                 }
                 return () => {
                     try { unsubRelay && unsubRelay(); } catch (e) {}
+                    try { unsubIdToken && unsubIdToken(); } catch (e) {}
                 };
             }, [s?.type, s?.data]);
 
