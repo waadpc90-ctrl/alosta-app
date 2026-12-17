@@ -1,4 +1,4 @@
-name: Deploy Al-Osta iPhone PWA & APKs to GitHub Pages
+name: Deploy Al-Osta App (PWA & Main APK) to GitHub Pages
 
 on:
   push:
@@ -23,6 +23,18 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+      - name: Strip any private dashboard or security files from public artifact
+        run: |
+          rm -rf ./public/dashboard.html \
+                 ./public/vendor/dashboard-compiled.js \
+                 ./public/AlOsta_Dashboard.apk \
+                 ./public/AlOsta_All_APKs.zip \
+                 ./public/*.rules \
+                 ./public/*.jks \
+                 ./public/*.keystore \
+                 ./public/.env* \
+                 ./public/MIGRATION.md \
+                 ./public/walkthrough.md
       - name: Setup GitHub Pages
         uses: actions/configure-pages@v5
       - name: Upload public directory artifact

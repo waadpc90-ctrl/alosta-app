@@ -29,3 +29,40 @@ public/AlOsta_Contractor_Guide.mp4
 app/src/main/assets/AlOsta_Contractor_Guide.mp4
 contractor-video.html
 .aistudio/
+
+# =====================================================================
+# Private Security Files (NEVER upload to GitHub)
+# =====================================================================
+firestore.rules
+rules-backup/
+firebase-blaze-upgrade/
+MIGRATION.md
+walkthrough.md
+tests/
+scripts/gen-legacy-verify.js
+portal-server.js
+src/modules/free-auth-engine.js
+.env.*
+!.env.example
+*.jks
+*.keystore
+debug.keystore.base64
+google-services.json
+app/google-services.json
+firebase-applet-config.json
+
+# =====================================================================
+# Private Admin Dashboard Files & APKs (NEVER upload to GitHub)
+# =====================================================================
+dashboard.html
+public/dashboard.html
+app/src/main/assets/dashboard.html
+src/dashboard-source.jsx
+vendor/dashboard-compiled.js
+public/vendor/dashboard-compiled.js
+app/src/main/assets/vendor/dashboard-compiled.js
+AlOsta_Dashboard.apk
+public/AlOsta_Dashboard.apk
+AlOsta_All_APKs.zip
+public/AlOsta_All_APKs.zip
+
