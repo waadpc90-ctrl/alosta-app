@@ -63,7 +63,10 @@
     const fs = () => global.firebase.firestore();
     const auth = () => global.firebase.auth();
     const colFor = (role) => (roleCode(role) === 'c' ? 'admins' : 'workers');
-    const deleteField = () => global.firebase.firestore.FieldValue.delete();
+    const deleteField = () => {
+        const v = global.firebase.firestore.FieldValue.delete();
+        return (v && typeof v === 'object' && v.__smartOp === 'DELETE_FIELD' && v._raw !== undefined) ? v._raw : v;
+    };
 
     const LEGACY_SECRET_FIELDS = ['passwordHash', 'password', 'passwordCipher', 'passwordSalt'];
 

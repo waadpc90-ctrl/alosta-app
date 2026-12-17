@@ -121,6 +121,49 @@ test('Interrupted migration resumes (auth user exists, claim not finished)', asy
     assert.equal(first.uid, again.uid);
 });
 
+test('Wrapped Smart DB FieldValue.delete() is unwrapped to raw top-level sentinel on claimAccount and assignNewCredentials', async () => {
+    const { firebase, docs } = makeFirebase();
+    const rawDelete = firebase.firestore.FieldValue.delete;
+    // Simulate app-source.jsx Smart DB monkey-patching firebase.firestore.FieldValue.delete
+    firebase.firestore.FieldValue.delete = () => ({ __smartOp: 'DELETE_FIELD', _raw: rawDelete() });
+    // Enforce Firestore's rule that DELETE sentinel may only appear at top level (never nested in ._raw)
+    const origCollection = firebase.firestore().collection;
+    const assertNoNestedDelete = (obj, prefix = '') => {
+        for (const [k, v] of Object.entries(obj || {})) {
+            if (v === DELETE) continue;
+            if (v && typeof v === 'object') {
+                for (const [nk, nv] of Object.entries(v)) {
+                    if (nv === DELETE) throw new Error(`FieldValue.delete() found nested at ${prefix}${k}.${nk}`);
+                }
+            }
+        }
+    };
+    firebase.firestore().collection = (col) => {
+        const c = origCollection(col);
+        return {
+            doc: (id) => {
+                const d = c.doc(id);
+                return {
+                    ...d,
+                    update: async (patch) => { assertNoNestedDelete(patch); return d.update(patch); },
+                    set: async (data, opts) => { assertNoNestedDelete(data); return d.set(data, opts); }
+                };
+            }
+        };
+    };
+
+    const F = loadEngine(firebase);
+    docs.set('admins/وعد بزيع', { name: 'وعد بزيع', phone: '07701112233', passwordHash: 'v3$abc', passwordCipher: 'old' });
+    const res = await F.claimAccount('admin', 'وعد بزيع', docs.get('admins/وعد بزيع'), '123456');
+    const migrated = docs.get('admins/وعد بزيع');
+    assert.equal(migrated.ownerUid, res.uid);
+    assert.equal('passwordHash' in migrated, false);
+    assert.equal('passwordCipher' in migrated, false);
+
+    await F.assignNewCredentials('admin', 'وعد بزيع', migrated, '654321');
+    assert.equal('passwordHash' in docs.get('admins/وعد بزيع'), false);
+});
+
 test('Contractor provisions a worker account WITHOUT being signed out', async () => {
     const { firebase, primaryAuth } = makeFirebase();
     const F = loadEngine(firebase);

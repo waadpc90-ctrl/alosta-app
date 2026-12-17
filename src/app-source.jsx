@@ -298,8 +298,9 @@
                 if (v.__smartOp === 'DELETE_FIELD') return true;
                 if (v.constructor && /DeleteField/i.test(String(v.constructor.name || ''))) return true;
                 try {
-                    if (typeof v.isEqual === 'function' && typeof firebase !== 'undefined' && firebase.firestore && firebase.firestore.FieldValue && typeof firebase.firestore.FieldValue.delete === 'function') {
-                        return v.isEqual(firebase.firestore.FieldValue.delete());
+                    const nativeDel = origDelete ? origDelete() : (typeof firebase !== 'undefined' && firebase.firestore && firebase.firestore.FieldValue && typeof firebase.firestore.FieldValue.delete === 'function' ? firebase.firestore.FieldValue.delete() : null);
+                    if (typeof v.isEqual === 'function' && nativeDel && !nativeDel.__smartOp) {
+                        return v.isEqual(nativeDel);
                     }
                 } catch (e) {}
                 return false;
@@ -330,7 +331,6 @@
 
             const toRawPatch = (patch, stripDeletes = false) => {
                 const out = {};
-                const fv = (typeof firebase !== 'undefined' && firebase.firestore && firebase.firestore.FieldValue) ? firebase.firestore.FieldValue : null;
                 Object.keys(patch || {}).forEach(k => {
                     const v = patch[k];
                     if (v === undefined) return;
@@ -338,12 +338,13 @@
                         return;
                     }
                     if (v && v.__smartOp) {
-                        if (v._raw !== undefined) {
+                        const hasLiveRaw = v._raw !== undefined && v._raw !== null && !(typeof v._raw === 'object' && Object.getPrototypeOf(v._raw) === Object.prototype);
+                        if (hasLiveRaw) {
                             out[k] = v._raw;
-                        } else if (v.__smartOp === 'DELETE_FIELD' && fv && typeof fv.delete === 'function') {
-                            out[k] = fv.delete();
-                        } else if (v.__smartOp === 'ARRAY_REMOVE' && fv && typeof fv.arrayRemove === 'function') {
-                            out[k] = fv.arrayRemove(v.val);
+                        } else if (v.__smartOp === 'DELETE_FIELD' && origDelete) {
+                            out[k] = origDelete();
+                        } else if (v.__smartOp === 'ARRAY_REMOVE' && origArrayRemove) {
+                            out[k] = origArrayRemove(v.val);
                         }
                     } else if (v && typeof v === 'object' && !Array.isArray(v) && Object.getPrototypeOf(v) === Object.prototype) {
                         out[k] = toRawPatch(v, stripDeletes);
