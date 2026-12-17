@@ -1,3 +1,5 @@
+> **v1.0.47:** راجع `MIGRATION.md` لقائمة الإصلاحات الجديدة وخطوات نشر تسجيل الدخول من الخادم. البند 7 أدناه لم يُنفَّذ بعد.
+
 # Security Summary
 
 Following our cybersecurity, network, and reliability audits (`v1.0.43` and `v1.0.44`), all verified code-level vulnerabilities and functional bugs have been fixed:

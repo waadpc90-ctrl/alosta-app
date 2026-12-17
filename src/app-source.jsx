@@ -3,7 +3,7 @@
             if (l) l.style.display = 'none';
         })();
 
-        const APP_VERSION = "1.0.46";
+        const APP_VERSION = "1.0.49";
 
         const firebaseConfig = { apiKey: "AIzaSyDpeicW_gpXfqeuur7g08nQ9Nr0DTIkoaM", authDomain: "craftsmanapp-3e46b.firebaseapp.com", projectId: "craftsmanapp-3e46b", storageBucket: "craftsmanapp-3e46b.firebasestorage.app", messagingSenderId: "567712814306", appId: "1:567712814306:web:f27769f9ce59af1a22fabb" };
 
@@ -16,7 +16,14 @@
                     if (!firebase.apps.length) firebase.initializeApp(firebaseConfig);
                     if (firebase.auth) {
                         setTimeout(() => {
-                            try { firebase.auth().signInAnonymously().catch(() => {}); } catch (e) {}
+                            try {
+                                // v1.0.47: keep an existing (custom-token) session; only fall back to anonymous
+                                const authInst = firebase.auth();
+                                const stop = authInst.onAuthStateChanged((u) => {
+                                    try { stop(); } catch (e) {}
+                                    if (!u) authInst.signInAnonymously().catch(() => {});
+                                });
+                            } catch (e) {}
                         }, 50);
                     }
                     rawDb = firebase.firestore();
@@ -189,7 +196,11 @@
                                     await ref.update(toRawPatch(op.data));
                                 } catch (updErr) {
                                     if (classify(updErr) === 'not_found') {
-                                        await ref.set(toRawPatch(op.data, false), { merge: true });
+                                        // v1.0.47: the document was deleted on the server (e.g. by the contractor).
+                                        // Do NOT recreate it with set(merge) — that resurrected deleted records.
+                                        const goneErr = new Error('document deleted on server; update dropped');
+                                        goneErr.code = 'not-found';
+                                        throw goneErr;
                                     } else {
                                         throw updErr;
                                     }
@@ -200,7 +211,7 @@
                         } catch (err) {
                             const errKind = classify(err);
                             const nextAttempts = (Number(op.attempts) || 0) + 1;
-                            if (errKind === 'permanent' || nextAttempts >= 6) {
+                            if (errKind === 'permanent' || errKind === 'not_found' || nextAttempts >= 6) {
                                 newDeadLetters.push({
                                     ...op,
                                     attempts: nextAttempts,
@@ -401,6 +412,24 @@
                 };
             };
 
+            // v1.0.47: freeze the worker's daily wage on each NEW attendance record so later wage
+            // changes never rewrite history. Existing records without it keep using the current wage.
+            const withWageSnapshot = (colName, data, existing) => {
+                try {
+                    if (colName !== 'attendance' || !data || typeof data !== 'object') return data;
+                    if (data.wageAtEntry !== undefined || (existing && existing.wageAtEntry !== undefined)) return data;
+                    if (existing && Object.keys(existing).length > 0) return data; // only stamp on creation
+                    const workerId = data.workerId;
+                    const wk = workerId && store.workers ? store.workers[workerId] : null;
+                    if (!wk) return data;
+                    const wage = parseFloat(wk.contractorWage ?? wk.wage);
+                    if (!isFinite(wage) || wage <= 0) return data;
+                    return { ...data, wageAtEntry: wage };
+                } catch (e) {
+                    return data;
+                }
+            };
+
             const createDocRef = (colName, docId) => {
                 const id = docId || genId();
                 return {
@@ -436,6 +465,7 @@
                     },
                     set: async (data, setOpts) => {
                         const colObj = ensureCol(colName);
+                        data = withWageSnapshot(colName, data, colObj[id]);
                         const merge = Boolean(setOpts && setOpts.merge);
                         colObj[id] = applyChangesToLocal(colObj[id], data, merge);
                         persistStore(false, colName);
@@ -630,7 +660,27 @@
                 };
             };
 
+            // v1.0.47: wipe the per-device mirror on logout so the next account on a shared
+            // device never sees the previous account's cached records. Unsynced writes are kept.
+            const getPendingCount = () => pendingCloudOps.length;
+            const resetLocalCache = async (force = false) => {
+                try { await flushPendingCloudOps(); } catch (e) {}
+                // force: clear cached records anyway; the unsynced write queue itself is kept (stored separately)
+                if (pendingCloudOps.length > 0 && !force) return { cleared: false, pending: pendingCloudOps.length };
+                Object.keys(store).forEach((k) => { delete store[k]; });
+                try { localStorage.removeItem(STORAGE_KEY); } catch (e) {}
+                try { if (window.AndroidApp && window.AndroidApp.saveLocalDb) window.AndroidApp.saveLocalDb('{}'); } catch (e) {}
+                try {
+                    if (window.AlOstaIndexedVault && window.AlOstaIndexedVault.clearSnapshotAsync) {
+                        await window.AlOstaIndexedVault.clearSnapshotAsync();
+                    }
+                } catch (e) {}
+                return { cleared: true, pending: pendingCloudOps.length };
+            };
+
             return {
+                resetLocalCache,
+                getPendingCount,
                 collection: (colName) => {
                     const baseQuery = createQuery(colName, []);
                     return {
@@ -642,6 +692,7 @@
                         add: async (data) => {
                             const id = genId();
                             const colObj = ensureCol(colName);
+                            data = withWageSnapshot(colName, data, null);
                             colObj[id] = applyChangesToLocal({}, data, false);
                             persistStore(false, colName);
                             notifyCollection(colName);
@@ -668,7 +719,9 @@
                             ops.push({ type: 'update', docRef, data });
                         },
                         set: (docRef, data, setOpts) => {
-                            ops.push({ type: 'set', docRef, data, setOpts });
+                            const colForStamp = docRef && docRef._colName;
+                            const existingForStamp = colForStamp && store[colForStamp] ? store[colForStamp][docRef.id] : null;
+                            ops.push({ type: 'set', docRef, data: withWageSnapshot(colForStamp, data, existingForStamp), setOpts });
                         },
                         delete: (docRef) => {
                             ops.push({ type: 'delete', docRef });
@@ -1147,6 +1200,102 @@
 
         const db = createSmartDatabase();
 
+        // v1.0.49: free Firebase Authentication (Email/Password) — see src/modules/free-auth-engine.js
+        const FreeAuth = window.AlOstaFreeAuth || null;
+        if (FreeAuth) FreeAuth.configure({ sha256Hex: AlOstaCrypto.sha256Hex, firebaseConfig });
+
+        // v1.0.47 — Server-side authentication bridge (Cloud Functions + Firebase custom tokens).
+        // Enabled from Firestore settings/app_config: serverAuthEnabled=true (stage A, falls back to legacy
+        // if the function is unreachable) and serverAuthRequired=true (stage B, no legacy fallback).
+        const AlOstaServerAuth = (() => {
+            const REGION = 'europe-west1';
+            const fnUrl = (name) => `https://${REGION}-${firebaseConfig.projectId}.cloudfunctions.net/${name}`;
+            const withTimeout = (p, ms) => Promise.race([p, new Promise((_, r) => setTimeout(() => r(new Error('TIMEOUT')), ms))]);
+
+            const readFlags = async () => {
+                try {
+                    const latest = window.AlOstaAppConfigBus && window.AlOstaAppConfigBus.getLatest ? window.AlOstaAppConfigBus.getLatest() : null;
+                    const cfg = latest || ((await db.collection('settings').doc('app_config').get()).data() || {});
+                    return { enabled: cfg.serverAuthEnabled === true || cfg.serverAuthRequired === true, required: cfg.serverAuthRequired === true };
+                } catch (e) {
+                    return { enabled: false, required: false };
+                }
+            };
+
+            const callFn = async (name, data) => {
+                const headers = { 'Content-Type': 'application/json' };
+                try {
+                    const u = firebase.auth && firebase.auth().currentUser;
+                    if (u) headers.Authorization = `Bearer ${await u.getIdToken()}`;
+                } catch (e) {}
+                const res = await withTimeout(fetch(fnUrl(name), { method: 'POST', headers, body: JSON.stringify({ data }) }), 9000);
+                const json = await res.json().catch(() => ({}));
+                if (!res.ok || json.error) {
+                    const err = new Error((json.error && json.error.message) || `HTTP_${res.status}`);
+                    err.status = (json.error && json.error.status) || String(res.status);
+                    throw err;
+                }
+                return json.result || {};
+            };
+
+            // Returns { ok: true } | { ok: false, denied: boolean, message }
+            const signIn = async (role, login, password) => {
+                const flags = await readFlags();
+                if (!flags.enabled) return { ok: true, skipped: true };
+                if (!login || !password) return flags.required ? { ok: false, denied: true, message: 'NO_PASSWORD' } : { ok: true, skipped: true };
+                try {
+                    const r = await callFn('authenticateAlOstaUser', { role, login, password });
+                    if (!r.customToken) throw new Error('NO_TOKEN');
+                    await firebase.auth().signInWithCustomToken(r.customToken);
+                    return { ok: true };
+                } catch (e) {
+                    // Stage A: the legacy check already passed (and a just-registered account may not have reached
+                    // the server yet), so keep the legacy session. Stage B (required): the server is authoritative.
+                    if (flags.required) return { ok: false, denied: true, message: e.message };
+                    return { ok: true, skipped: true };
+                }
+            };
+
+            // Stage B: the server is the only authority (legacy hashes may already be purged from the docs).
+            // Returns { ok: true, accountId } | { ok: false, message }
+            const signInServerFirst = async (role, login, password) => {
+                try {
+                    const r = await callFn('authenticateAlOstaUser', { role, login, password });
+                    if (!r.customToken || !r.accountId) throw new Error('NO_TOKEN');
+                    await firebase.auth().signInWithCustomToken(r.customToken);
+                    return { ok: true, accountId: r.accountId };
+                } catch (e) {
+                    return { ok: false, message: e.message, status: e.status };
+                }
+            };
+
+            const signOut = async () => {
+                try {
+                    const authInst = firebase.auth();
+                    const u = authInst.currentUser;
+                    if (u && !u.isAnonymous) {
+                        await authInst.signOut();
+                        await authInst.signInAnonymously();
+                    }
+                } catch (e) {}
+            };
+
+            const claimPlatformAdmin = async (adminProof) => {
+                const flags = await readFlags();
+                if (!flags.enabled) return { ok: true, skipped: true };
+                try {
+                    await callFn('claimPlatformAdmin', { adminProof });
+                    await firebase.auth().currentUser.getIdToken(true);
+                    return { ok: true };
+                } catch (e) {
+                    return { ok: !flags.required, message: e.message };
+                }
+            };
+
+            return { signIn, signInServerFirst, signOut, claimPlatformAdmin, readFlags };
+        })();
+        window.AlOstaServerAuth = AlOstaServerAuth;
+
         const { useState, useEffect, useMemo, memo, useRef, createContext, useContext } = React;
 
         const translations = {
@@ -1274,6 +1423,11 @@
             const w = parseFloat(wage);
             return isNaN(w) ? 0 : status === 'full' ? w : status === 'half' ? w / 2 : 0;
         };
+        // v1.0.47: use the wage frozen on the attendance record when present (history-safe)
+        const calcAttWage = (att, fallbackWage) => {
+            const snap = att ? Number(att.wageAtEntry) : NaN;
+            return calcWage(att && att.status, snap > 0 ? snap : fallbackWage);
+        };
 
         const dedupeAttendanceByWorkerDay = (rawList, autoCleanDb = false) => {
             if (!Array.isArray(rawList)) return [];
@@ -1282,7 +1436,12 @@
 
             for (const rec of rawList) {
                 if (!rec || !rec.workerId || !rec.date) continue;
-                const key = `${rec.workerId}_${rec.date}`;
+                let key = `${rec.workerId}_${rec.date}`;
+                // v1.0.47: the same worker in two DIFFERENT projects on the same day is real work, not a duplicate
+                const existingForKey = byKey.get(key);
+                if (existingForKey && existingForKey.projectId && rec.projectId && existingForKey.projectId !== rec.projectId) {
+                    key = `${key}_${rec.projectId}`;
+                }
                 if (!byKey.has(key)) {
                     byKey.set(key, { ...rec });
                 } else {
@@ -1317,10 +1476,11 @@
                 }
             }
 
-            if (autoCleanDb && duplicateIdsToDelete.length > 0 && typeof db !== 'undefined' && db) {
-                duplicateIdsToDelete.forEach(dupId => {
-                    try { db.collection('attendance').doc(dupId).delete().catch(() => {}); } catch (e) {}
-                });
+            // SAFETY (v1.0.47): never auto-delete attendance records from the client.
+            // The merge above is display-only; deleting the "secondary" record used to drop
+            // settled/timeOut state (risk of double wage payment) and ran concurrently on every device.
+            if (autoCleanDb && duplicateIdsToDelete.length > 0 && typeof console !== 'undefined') {
+                try { console.warn('[AlOsta] duplicate attendance records detected (not deleted):', duplicateIdsToDelete.length); } catch (e) {}
             }
 
             return Array.from(byKey.values());
@@ -5353,7 +5513,19 @@
                         addToast(lang === 'ar' ? '⛔ رقم الهاتف هذا مسجل مسبقاً لحساب مقاول آخر!' : '⛔ Phone already registered to another contractor');
                         return;
                     }
-                    const credUpdates = pwdVal ? AlOstaCrypto.buildProtectedCredentials(pwdVal, adminId, true) : {};
+                    const migratedAccount = Boolean(FreeAuth && FreeAuth.currentUid() && adminProfile && adminProfile.authEmail);
+                    if (migratedAccount && pwdVal) {
+                        // v1.0.49: the password lives in Firebase Authentication, not in the document
+                        const pr = await FreeAuth.changeOwnPassword(pwdVal);
+                        if (!pr.ok) {
+                            setContractorVerifyForm(prev => ({ ...prev, saving: false }));
+                            addToast(pr.reason === 'relogin'
+                                ? (lang === 'ar' ? '⚠️ لأمان حسابك: سجّل خروج ثم دخول، ثم غيّر كلمة المرور مباشرة.' : '⚠️ Please log out and in again, then change the password.')
+                                : (lang === 'ar' ? 'تعذّر تغيير كلمة المرور' : 'Could not change password'));
+                            return;
+                        }
+                    }
+                    const credUpdates = (pwdVal && !migratedAccount) ? AlOstaCrypto.buildProtectedCredentials(pwdVal, adminId, true) : {};
                     const updates = {
                         fullName: nameCheck.clean,
                         phone: phoneCheck.clean,
@@ -5363,6 +5535,14 @@
                         ...credUpdates
                     };
                     await db.collection('admins').doc(adminId).set(updates, { merge: true });
+                    if (migratedAccount) {
+                        // keep the phone login index in step with the profile
+                        const oldPhone = normalizeIraqiPhone((adminProfile && adminProfile.phone) || '');
+                        await FreeAuth.writeIndexes('admin', adminId, { ...adminProfile, ...updates }, adminProfile.authEmail);
+                        if (oldPhone && oldPhone !== phoneCheck.clean && /^07\d{9}$/.test(oldPhone)) {
+                            try { await firebase.firestore().collection('login_index').doc(FreeAuth.indexKey('c_phone', oldPhone)).delete(); } catch (e2) {}
+                        }
+                    }
                     setAdminProfile(prev => ({ ...(prev || {}), ...updates }));
                     setContractorVerifyForm(prev => ({ ...prev, saving: false, password: '' }));
                     addToast(lang === 'ar' ? '✓ تم توثيق حساب المقاول وحفظ رقم الهاتف بنجاح!' : '✓ Contractor Account Verified!');
@@ -5497,6 +5677,7 @@
                             setData(p => ({ ...p, requests: sorted }));
                         };
                         const uInbox = db.collection('notifications')
+                            .where('adminId', '==', cleanAdminId) // v1.0.49: lets the security rules prove ownership
                             .where('adminInboxKey', '==', `${cleanAdminId}__unread`)
                             .limit(60)
                             .onSnapshot(s => {
@@ -6894,7 +7075,7 @@
                 fAtt.forEach(a => {
                     const wk = data.workers.find(x => x.id === a.workerId);
                     if (wk) {
-                        const w = calcWage(a.status, getOfficialWorkerWage(wk));
+                        const w = calcAttWage(a, getOfficialWorkerWage(wk));
                         wageCost += w;
                         if (a.settled) settledWageCost += w;
                     }
@@ -10003,7 +10184,7 @@
                                         const activeDays = wStats ? wStats.activeDays : data.attendance.filter(a => a.workerId === w.id && a.status !== 'absent' && !a.settled).length;
                                         const workerMatCredit = wStats ? wStats.workerMatCredit : data.expenses.filter(e => e.paidByWorkerId === w.id && !e.settled).reduce((s, e) => s + (Number(e.cost) || 0), 0);
                                         const currentDue = wStats ? wStats.currentDue : (
-                                            data.attendance.filter(a => a.workerId === w.id && !a.settled).reduce((s, a) => s + calcWage(a.status, officialWage), 0)
+                                            data.attendance.filter(a => a.workerId === w.id && !a.settled).reduce((s, a) => s + calcAttWage(a, officialWage), 0)
                                             + workerMatCredit
                                             - data.advances.filter(a => a.workerId === w.id && !a.settled).reduce((s, a) => s + (Number(a.amount) || 0), 0)
                                         );
@@ -10449,7 +10630,7 @@
                         {view === 'payroll' && (() => {
                             const payrollRows = data.workers.map(w => {
                                 const officialWage = getOfficialWorkerWage(w);
-                                const wageEd = data.attendance.filter(a => a.workerId === w.id && a.status !== 'absent' && !a.settled).reduce((s, a) => s + calcWage(a.status, officialWage), 0);
+                                const wageEd = data.attendance.filter(a => a.workerId === w.id && a.status !== 'absent' && !a.settled).reduce((s, a) => s + calcAttWage(a, officialWage), 0);
                                 const matCredit = data.expenses.filter(e => e.paidByWorkerId === w.id && !e.settled).reduce((s, e) => s + (parseFloat(e.cost) || 0), 0);
                                 const ed = wageEd + matCredit;
                                 const tk = data.advances.filter(a => a.workerId === w.id && !a.settled).reduce((s, a) => s + parseFloat(a.amount || 0), 0);
@@ -11390,14 +11571,12 @@
                             }
                             const generatedCode = generateStrongCode();
                             const approvedWage = parseMoney(f.w.value);
-                            const protectedCreds = AlOstaCrypto.buildProtectedCredentials(pwdVal, phoneCheck.clean);
-                            await db.collection('workers').add({
+                            const baseWorkerDoc = {
                                 name: nameCheck.clean,
                                 wage: approvedWage,
                                 contractorWage: approvedWage,
                                 phone: phoneCheck.clean,
                                 carrier: phoneCheck.carrierAr,
-                                ...protectedCreds,
                                 specialty: f.sp.value || 'عامل عادي',
                                 adminId,
                                 loginCode: generatedCode,
@@ -11405,7 +11584,26 @@
                                 isAvailable: false,
                                 isRegistered: true,
                                 date: todayStr()
-                            });
+                            };
+                            if (FreeAuth && FreeAuth.currentUid()) {
+                                // v1.0.49: the worker gets his own Firebase Auth account (created without signing the contractor out)
+                                if (await FreeAuth.isPhoneTaken('worker', phoneCheck.clean)) {
+                                    addToast(lang === 'ar' ? '⚠️ رقم الهاتف مسجل مسبقاً لحساب عامل' : '⚠️ Phone already registered to a worker');
+                                    return;
+                                }
+                                try {
+                                    const newRef = firebase.firestore().collection('workers').doc();
+                                    const prov = await FreeAuth.provisionAuthUser('worker', pwdVal);
+                                    await newRef.set({ ...baseWorkerDoc, ownerUid: prov.uid, authEmail: prov.email, securityVersion: 4 });
+                                    await FreeAuth.writeIndexes('worker', newRef.id, baseWorkerDoc, prov.email);
+                                } catch (provErr) {
+                                    addToast(lang === 'ar' ? 'تعذّر إنشاء حساب العامل، تأكد من الإنترنت وحاول مرة أخرى' : 'Could not create the worker account');
+                                    return;
+                                }
+                            } else {
+                                const protectedCreds = AlOstaCrypto.buildProtectedCredentials(pwdVal, phoneCheck.clean);
+                                await db.collection('workers').add({ ...baseWorkerDoc, ...protectedCreds });
+                            }
                             setModals({});
                             setNewWorkerPhoneDraft('');
                             addToast(lang === 'ar' ? 'تمت إضافة العامل وتوثيق رقم هاتفه وكلمة مروره ✓' : 'Worker Added & Verified ✓');
@@ -11454,6 +11652,24 @@
                                     phone: f.ph.value.trim(),
                                     specialty: f.sp.value || editingWorker.specialty || 'عامل عادي'
                                 });
+                                // v1.0.49: unsettled days keep the wage frozen when they were recorded. If the contractor is
+                                // correcting a wrong wage, offer to apply the new one to the UNSETTLED days only.
+                                const staleUnsettled = approvedWage > 0
+                                    ? data.attendance.filter(a => a.workerId === editingWorker.id && !a.settled &&
+                                        Number(a.wageAtEntry) > 0 && Number(a.wageAtEntry) !== approvedWage)
+                                    : [];
+                                if (staleUnsettled.length > 0 && window.confirm(lang === 'ar'
+                                    ? `يوجد ${staleUnsettled.length} يوم غير مسدّد مسجّل بأجر قديم.\nهل تريد تطبيق الأجر الجديد (${fmtMoney(approvedWage, lang)}) عليها؟\n\nالأيام المسدّدة لن تتغير.`
+                                    : `${staleUnsettled.length} unsettled day(s) were recorded with an older wage.\nApply the new wage (${fmtMoney(approvedWage, lang)}) to them?\n\nSettled days will not change.`)) {
+                                    for (let i = 0; i < staleUnsettled.length; i += 400) {
+                                        const wageBatch = db.batch();
+                                        staleUnsettled.slice(i, i + 400).forEach(a => {
+                                            wageBatch.update(db.collection('attendance').doc(a.id), { wageAtEntry: approvedWage });
+                                        });
+                                        await wageBatch.commit();
+                                    }
+                                    addToast(lang === 'ar' ? `تم تحديث أجر ${staleUnsettled.length} يوم غير مسدّد ✓` : `Updated ${staleUnsettled.length} unsettled day(s) ✓`);
+                                }
                                 setModals({});
                                 addToast(lang === 'ar' ? 'تم تحديث بيانات العامل ✓' : 'Worker Updated ✓');
                             }} className="space-y-3.5">
@@ -14547,6 +14763,7 @@
                     batch.update(db.collection('market_requests').doc(req.id), { status: 'staff_joined' });
                     batch.update(db.collection('workers').doc(lW.id), {
                         adminId: req.adminId,
+                        joinedViaRequestId: req.id, // v1.0.49: lets the server rules verify a real invitation
                         isAvailable: false,
                         contractorWage: initialContractorWage,
                         wage: initialContractorWage
@@ -14595,7 +14812,7 @@
             const activeAtts = d.atts.filter(a => !a.settled);
             const activeAdvs = d.advs.filter(a => !a.settled);
             const activeMats = (d.matExps || []).filter(e => !e.settled);
-            const wageEarned = activeAtts.reduce((s, a) => s + calcWage(a.status, w), 0);
+            const wageEarned = activeAtts.reduce((s, a) => s + calcAttWage(a, w), 0);
             const matCredit = activeMats.reduce((s, e) => s + (parseFloat(e.cost) || 0), 0);
             const ed = wageEarned + matCredit;
             const tk = activeAdvs.reduce((s, a) => s + parseFloat(a.amount || 0), 0);
@@ -14643,7 +14860,7 @@
                                     const govVal = f.gv.value || 'بغداد';
                                     const marketWageVal = parseMoney(normalizeDigits(f.mw?.value || '')) || w || 25000;
                                     try {
-                                        const protectedCreds = AlOstaCrypto.buildProtectedCredentials(pwd, cleanPhone, true);
+                                        const protectedCreds = FreeAuth ? {} : AlOstaCrypto.buildProtectedCredentials(pwd, cleanPhone, true);
                                         const updatedFields = {
                                             name: fullName,
                                             phone: cleanPhone,
@@ -14659,7 +14876,22 @@
                                             type: 'independent',
                                             activatedAt: todayStr()
                                         };
-                                        await db.collection('workers').doc(lW.id).update(updatedFields);
+                                        if (FreeAuth) {
+                                            // v1.0.49: activate with a Firebase Auth account (password never stored in the document)
+                                            if (!FreeAuth.currentUid()) {
+                                                try {
+                                                    await FreeAuth.claimAccount('worker', lW.id, { ...lW, ...updatedFields }, pwd, updatedFields);
+                                                } catch (claimErr) {
+                                                    if (String(claimErr && claimErr.code) !== 'auth/operation-not-allowed') throw claimErr;
+                                                    await db.collection('workers').doc(lW.id).update({ ...updatedFields, ...AlOstaCrypto.buildProtectedCredentials(pwd, cleanPhone, true) });
+                                                }
+                                            } else {
+                                                await db.collection('workers').doc(lW.id).update(updatedFields);
+                                                await FreeAuth.changeOwnPassword(pwd);
+                                            }
+                                        } else {
+                                            await db.collection('workers').doc(lW.id).update(updatedFields);
+                                        }
                                         const merged = { ...lW, ...updatedFields };
                                         setLW(merged);
                                         AlOstaCrypto.saveSecureSession('cw_v42_s', { type: 'worker', data: merged });
@@ -15141,7 +15373,7 @@
                                                             ? 'text-amber-500'
                                                             : 'text-rose-500 dark:text-rose-400'
                                                 }`}>
-                                                    {x.t === 'work' || x.t === 'mat' || x.t === 'mat_pending' ? '+' : '-'} {fmtMoney(x.t === 'work' ? calcWage(x.status, w) : (x.cost || x.amount), lang)}
+                                                    {x.t === 'work' || x.t === 'mat' || x.t === 'mat_pending' ? '+' : '-'} {fmtMoney(x.t === 'work' ? calcAttWage(x, w) : (x.cost || x.amount), lang)}
                                                 </p>
                                             </div>
                                         ))
@@ -15289,8 +15521,36 @@
             );
         };
 
-        const AuthScreen = ({ onLogin, toast }) => {
+        const AuthScreen = ({ onLogin: onLoginLegacy, toast }) => {
             const { tr, lang } = useContext(AppContext);
+            // v1.0.49: sessions come from Firebase Authentication (Email/Password, free plan) — see FreeAuth.
+            const onLogin = onLoginLegacy;
+            const authFailMessage = (reason) => {
+                if (reason === 'throttled') return lang === 'ar' ? '⛔ محاولات كثيرة. انتظر قليلاً ثم حاول مرة أخرى.' : '⛔ Too many attempts. Please wait and try again.';
+                if (reason === 'conflict') return lang === 'ar' ? '⛔ هذا الحساب مرتبط بكلمة مرور أخرى. تواصل مع الدعم لإعادة تعيينها.' : '⛔ This account is linked to a different password. Contact support.';
+                return tr('errLogin');
+            };
+            // Claim/migrate an account after the legacy password (or activation code) was verified
+            const claimOrExplain = async (role, accountId, data, pwd, extra = {}) => {
+                if (!FreeAuth) return false; // engine missing: keep legacy behaviour
+                try {
+                    await FreeAuth.claimAccount(role, accountId, data, pwd, extra);
+                    try { localStorage.removeItem('alosta_free_auth_off'); } catch (e) {}
+                    return true;
+                } catch (err) {
+                    if (FreeAuth.isWrongPasswordError(err)) throw new Error(authFailMessage('conflict'));
+                    if (String(err && err.code) === 'auth/too-many-requests') throw new Error(authFailMessage('throttled'));
+                    if (String(err && err.code) === 'auth/operation-not-allowed') {
+                        // Email/Password provider not enabled yet in Firebase Console: keep the legacy session
+                        try { localStorage.setItem('alosta_free_auth_off', '1'); } catch (e) {}
+                        return false;
+                    }
+                    if (String(err && err.code) === 'permission-denied') {
+                        throw new Error(lang === 'ar' ? '⛔ تعذّر تفعيل حماية الحساب. تواصل مع الدعم.' : '⛔ Could not secure this account. Contact support.');
+                    }
+                    throw err;
+                }
+            };
             const [type, setType] = useState(() => localStorage.getItem('alosta_last_role') || 'admin');
             const [mode, setMode] = useState('login');
             const [pendingCodeWorker, setPendingCodeWorker] = useState(null);
@@ -15455,8 +15715,12 @@
                                     }
                                 }
                             }
+                            if (FreeAuth && await FreeAuth.isPhoneTaken('worker', cleanPhone)) {
+                                setL(false);
+                                return toast(lang === 'ar' ? '⛔ رقم الهاتف هذا مسجل مسبقاً لحساب عامل آخر' : '⛔ Phone number already registered');
+                            }
                             const marketWageVal = parseMoney(normalizeDigits(d.wage)) || pendingCodeWorker.wage || 25000;
-                            const protectedCreds = AlOstaCrypto.buildProtectedCredentials(d.p, cleanPhone, true);
+                            const protectedCreds = FreeAuth ? {} : AlOstaCrypto.buildProtectedCredentials(d.p, cleanPhone, true);
                             const updateFields = {
                                 name: nameCheck.clean,
                                 phone: cleanPhone,
@@ -15475,7 +15739,12 @@
                                 type: 'independent',
                                 activatedAt: todayStr()
                             };
-                            await db.collection('workers').doc(pendingCodeWorker.id).update(updateFields);
+                            const activatedWithAuth = FreeAuth
+                                ? await claimOrExplain('worker', pendingCodeWorker.id, { ...pendingCodeWorker, ...updateFields }, d.p, updateFields)
+                                : false;
+                            if (!activatedWithAuth) {
+                                await db.collection('workers').doc(pendingCodeWorker.id).update({ ...updateFields, ...AlOstaCrypto.buildProtectedCredentials(d.p, cleanPhone, true) });
+                            }
                             localStorage.setItem('alosta_last_phone', cleanPhone);
                             setFailCount(0);
                             toast(lang === 'ar' ? '✓ تم التحقق من الهوية وتفعيل حسابك الرسمي في سوق العمل بنجاح!' : '✓ Identity verified & account activated!');
@@ -15514,11 +15783,13 @@
                                 return toast(lang === 'ar' ? '⛔ رمز التحقق الأمني غير مطابق، يرجى كتابة الأرقام الـ 4 الظاهرة أمامك' : '⛔ Invalid security verification code');
                             }
                             const cleanPhone = phoneCheck.clean;
-                            const existing = await db.collection('workers').where('phone', '==', cleanPhone).get();
+                            if (FreeAuth && await FreeAuth.isPhoneTaken('worker', cleanPhone)) throw new Error(tr('errExists'));
+                            let existing = { empty: true, docs: [] };
+                            try { existing = await db.collection('workers').where('phone', '==', cleanPhone).get(); } catch (e) {}
                             const unactivatedDoc = existing.docs.find(doc => !isWorkerProfileRegistered(doc.data()));
                             if (!existing.empty && !unactivatedDoc) throw new Error(tr('errExists'));
                             const generatedCode = unactivatedDoc ? (unactivatedDoc.data().loginCode || generateStrongCode()) : generateStrongCode();
-                            const protectedCreds = AlOstaCrypto.buildProtectedCredentials(d.p, cleanPhone, Boolean(unactivatedDoc));
+                            const protectedCreds = FreeAuth ? {} : AlOstaCrypto.buildProtectedCredentials(d.p, cleanPhone, Boolean(unactivatedDoc));
                             const marketWageVal = parseMoney(normalizeDigits(d.wage)) || 25000;
                             if (unactivatedDoc) {
                                 const prevData = unactivatedDoc.data();
@@ -15540,7 +15811,15 @@
                                     type: 'independent',
                                     activatedAt: todayStr()
                                 };
-                                await db.collection('workers').doc(unactivatedDoc.id).update(upgradedWorker);
+                                let claimedWithAuth = false;
+                                if (FreeAuth) {
+                                    const { ...claimFields } = upgradedWorker;
+                                    FreeAuth.LEGACY_SECRET_FIELDS.forEach(k => { delete claimFields[k]; });
+                                    claimedWithAuth = await claimOrExplain('worker', unactivatedDoc.id, upgradedWorker, d.p, claimFields);
+                                }
+                                if (!claimedWithAuth) {
+                                    await db.collection('workers').doc(unactivatedDoc.id).update({ ...upgradedWorker, ...AlOstaCrypto.buildProtectedCredentials(d.p, cleanPhone, true) });
+                                }
                                 recordDeviceRegistrationSuccess();
                                 localStorage.setItem('alosta_last_phone', cleanPhone);
                                 setFailCount(0);
@@ -15566,11 +15845,24 @@
                                 type: 'independent',
                                 date: todayStr()
                             };
-                            const docRef = await db.collection('workers').add(newWorker);
+                            let newWorkerId = null;
+                            if (FreeAuth) {
+                                try {
+                                    const reg = await FreeAuth.registerAccount('worker', null, newWorker, d.p);
+                                    newWorkerId = reg.accountId;
+                                } catch (regErr) {
+                                    // Email/Password not enabled yet in Firebase Console: fall back to the previous method
+                                    if (String(regErr && regErr.code) !== 'auth/operation-not-allowed') throw regErr;
+                                    try { localStorage.setItem('alosta_free_auth_off', '1'); } catch (e) {}
+                                }
+                            }
+                            if (!newWorkerId) {
+                                newWorkerId = (await db.collection('workers').add({ ...newWorker, ...AlOstaCrypto.buildProtectedCredentials(d.p, cleanPhone) })).id;
+                            }
                             recordDeviceRegistrationSuccess();
                             localStorage.setItem('alosta_last_phone', cleanPhone);
                             setFailCount(0);
-                            onLogin('worker', { id: docRef.id, ...newWorker });
+                            onLogin('worker', { id: newWorkerId, ...newWorker });
                         } else {
                             if (loginMethod === 'phone') {
                                 const cleanPhone = normalizeIraqiPhone(d.phone);
@@ -15578,19 +15870,50 @@
                                     setL(false);
                                     return toast(tr('errPhone'));
                                 }
-                                const s = await db.collection('workers').where('phone', '==', cleanPhone).get();
+                                // 1) migrated account: Firebase Auth checks the password
+                                if (FreeAuth) {
+                                    const fa = await FreeAuth.signInWithLogin('worker', cleanPhone, d.p);
+                                    if (fa.ok) {
+                                        const wSnap = await db.collection('workers').doc(fa.accountId).get({ source: 'server' });
+                                        if (!wSnap.exists) throw new Error(tr('errLogin'));
+                                        localStorage.setItem('alosta_last_phone', cleanPhone);
+                                        setFailCount(0);
+                                        onLogin('worker', { id: fa.accountId, ...wSnap.data() });
+                                        return;
+                                    }
+                                    if (fa.reason !== 'not_indexed') {
+                                        recordFailedAttempt();
+                                        throw new Error(authFailMessage(fa.reason));
+                                    }
+                                }
+                                // 2) not migrated yet: legacy check, then move the account to Firebase Auth
+                                let s = { empty: true, docs: [] };
+                                try { s = await db.collection('workers').where('phone', '==', cleanPhone).get(); } catch (e) {}
                                 if (s.empty) {
                                     recordFailedAttempt();
                                     throw new Error(tr('errLogin'));
                                 }
                                 let matchedDoc = null;
-                                let shouldUpgrade = false;
                                 for (const docSnap of s.docs) {
                                     const wData = docSnap.data();
+                                    if (FreeAuth && wData.authEmail) {
+                                        try {
+                                            await FreeAuth.signIn(wData.authEmail, d.p);
+                                            await FreeAuth.ensureLink('worker', docSnap.id);
+                                            await FreeAuth.writeIndexes('worker', docSnap.id, wData, wData.authEmail);
+                                            matchedDoc = { id: docSnap.id, ...wData };
+                                            break;
+                                        } catch (e) { continue; }
+                                    }
                                     const check = AlOstaCrypto.verifyPassword(d.p, wData, cleanPhone);
                                     if (check.valid) {
+                                        if (FreeAuth) {
+                                            await claimOrExplain('worker', docSnap.id, wData, d.p);
+                                        } else if (check.needsUpgrade) {
+                                            const upgraded = AlOstaCrypto.buildProtectedCredentials(d.p, cleanPhone, true);
+                                            db.collection('workers').doc(docSnap.id).update(upgraded).catch(() => {});
+                                        }
                                         matchedDoc = { id: docSnap.id, ...wData };
-                                        shouldUpgrade = check.needsUpgrade;
                                         break;
                                     }
                                 }
@@ -15598,23 +15921,31 @@
                                     recordFailedAttempt();
                                     throw new Error(tr('errLogin'));
                                 }
-                                if (shouldUpgrade) {
-                                    const upgraded = AlOstaCrypto.buildProtectedCredentials(d.p, cleanPhone, true);
-                                    db.collection('workers').doc(matchedDoc.id).update(upgraded).catch(() => {});
-                                    matchedDoc = { ...matchedDoc, ...upgraded };
-                                }
+                                FreeAuth && FreeAuth.LEGACY_SECRET_FIELDS.forEach(k => { delete matchedDoc[k]; });
                                 localStorage.setItem('alosta_last_phone', cleanPhone);
                                 setFailCount(0);
                                 onLogin('worker', matchedDoc);
                             } else {
                                 const cleanCode = normalizeDigits(d.u).trim().toUpperCase();
-                                const s = await db.collection('workers').where('loginCode', '==', cleanCode).get();
+                                let s = { empty: true, docs: [] };
+                                try { s = await db.collection('workers').where('loginCode', '==', cleanCode).get(); } catch (e) {}
                                 if (s.empty) {
                                     recordFailedAttempt();
                                     throw new Error(tr('errLogin'));
                                 }
                                 const wDoc = s.docs[0];
                                 const wData = wDoc.data();
+                                if (FreeAuth && isWorkerProfileRegistered(wData)) {
+                                    // v1.0.49: a 6-character code must not replace the password of a registered account
+                                    setL(false);
+                                    if (wData.phone) {
+                                        setLoginMethod('phone');
+                                        setD(prev => ({ ...prev, phone: normalizeIraqiPhone(wData.phone || ''), p: '' }));
+                                    }
+                                    return toast(lang === 'ar'
+                                        ? 'هذا الحساب مفعّل. ادخل برقم الهاتف وكلمة المرور (الكود يُستخدم للتفعيل فقط).'
+                                        : 'This account is active. Log in with phone and password (the code is only for activation).');
+                                }
                                 const workerObj = { id: wDoc.id, ...wData };
                                 if (!isWorkerProfileRegistered(wData)) {
                                     setPendingCodeWorker(workerObj);
@@ -15656,30 +15987,63 @@
                                 setL(false);
                                 return toast(lang === 'ar' ? 'كلمة المرور يجب أن لا تقل عن 4 أحرف' : 'Password must be at least 4 chars');
                             }
-                            let targetAdminId = rawInput;
-                            let adminData = null;
-
-                            // Support login by either Contractor Name OR Iraqi Phone Number
-                            const maybePhone = normalizeIraqiPhone(rawInput);
-                            const directDoc = await db.collection('admins').doc(rawInput).get();
-                            if (directDoc.exists) {
-                                targetAdminId = directDoc.id;
-                                adminData = directDoc.data();
-                            } else if (/^07\d{9}$/.test(maybePhone)) {
-                                const phoneSnap = await db.collection('admins').where('phone', '==', maybePhone).get();
-                                if (!phoneSnap.empty) {
-                                    targetAdminId = phoneSnap.docs[0].id;
-                                    adminData = phoneSnap.docs[0].data();
+                            // 1) migrated account: Firebase Auth checks the password
+                            if (FreeAuth) {
+                                const fa = await FreeAuth.signInWithLogin('admin', rawInput, d.p);
+                                if (fa.ok) {
+                                    localStorage.setItem('alosta_last_u', fa.accountId);
+                                    setFailCount(0);
+                                    onLogin('admin', fa.accountId);
+                                    return;
+                                }
+                                if (fa.reason !== 'not_indexed') {
+                                    recordFailedAttempt();
+                                    throw new Error(authFailMessage(fa.reason));
                                 }
                             }
+
+                            // 2) not migrated yet: legacy lookup by name OR phone, legacy check, then migrate
+                            let targetAdminId = rawInput;
+                            let adminData = null;
+                            const maybePhone = normalizeIraqiPhone(rawInput);
+                            try {
+                                const directDoc = await db.collection('admins').doc(rawInput).get();
+                                if (directDoc.exists) {
+                                    targetAdminId = directDoc.id;
+                                    adminData = directDoc.data();
+                                } else if (/^07\d{9}$/.test(maybePhone)) {
+                                    const phoneSnap = await db.collection('admins').where('phone', '==', maybePhone).get();
+                                    if (!phoneSnap.empty) {
+                                        targetAdminId = phoneSnap.docs[0].id;
+                                        adminData = phoneSnap.docs[0].data();
+                                    }
+                                }
+                            } catch (e) {}
 
                             if (!adminData) {
                                 recordFailedAttempt();
                                 throw new Error(tr('errLogin'));
                             }
+                            if (FreeAuth && adminData.authEmail) {
+                                // migrated, but its index entry is missing: sign in directly and repair the index
+                                try {
+                                    await FreeAuth.signIn(adminData.authEmail, d.p);
+                                } catch (e) {
+                                    recordFailedAttempt();
+                                    throw new Error(authFailMessage(String(e && e.code) === 'auth/too-many-requests' ? 'throttled' : 'wrong_password'));
+                                }
+                                await FreeAuth.ensureLink('admin', targetAdminId);
+                                await FreeAuth.writeIndexes('admin', targetAdminId, adminData, adminData.authEmail);
+                                localStorage.setItem('alosta_last_u', targetAdminId);
+                                setFailCount(0);
+                                onLogin('admin', targetAdminId);
+                                return;
+                            }
                             const check = AlOstaCrypto.verifyPassword(d.p, adminData, targetAdminId);
                             if (check.valid) {
-                                if (check.needsUpgrade) {
+                                if (FreeAuth) {
+                                    await claimOrExplain('admin', targetAdminId, adminData, d.p);
+                                } else if (check.needsUpgrade) {
                                     const upgraded = AlOstaCrypto.buildProtectedCredentials(d.p, targetAdminId, true);
                                     db.collection('admins').doc(targetAdminId).update(upgraded).catch(() => {});
                                 }
@@ -15722,24 +16086,39 @@
                             const username = nameCheck.clean;
                             const cleanPhone = phoneCheck.clean;
 
-                            const existingDoc = await db.collection('admins').doc(username).get();
+                            if (FreeAuth && (await FreeAuth.getIndex('c_name', username))) throw new Error(tr('errAdminExists'));
+                            let existingDoc = { exists: false };
+                            try { existingDoc = await db.collection('admins').doc(username).get(); } catch (e) {}
                             if (existingDoc.exists) throw new Error(tr('errAdminExists'));
 
-                            const existingPhoneSnap = await db.collection('admins').where('phone', '==', cleanPhone).get();
-                            if (!existingPhoneSnap.empty) {
+                            let existingPhoneSnap = { empty: true };
+                            try { existingPhoneSnap = await db.collection('admins').where('phone', '==', cleanPhone).get(); } catch (e) {}
+                            if (!existingPhoneSnap.empty || (FreeAuth && await FreeAuth.isPhoneTaken('admin', cleanPhone))) {
                                 setL(false);
                                 return toast(lang === 'ar' ? '⛔ رقم الهاتف هذا مسجل مسبقاً لحساب مقاول آخر! لا يمكن تكرار الحسابات بنفس الرقم' : '⛔ Phone number already registered to another contractor');
                             }
 
-                            const protectedCreds = AlOstaCrypto.buildProtectedCredentials(d.p, username);
-                            await db.collection('admins').doc(username).set({
+                            const newAdminDoc = {
                                 name: username,
                                 phone: cleanPhone,
                                 carrier: phoneCheck.carrierAr,
                                 isVerifiedIdentity: true,
-                                ...protectedCreds,
                                 createdAt: todayStr()
-                            });
+                            };
+                            let registeredWithAuth = false;
+                            if (FreeAuth) {
+                                try {
+                                    await FreeAuth.registerAccount('admin', username, newAdminDoc, d.p);
+                                    registeredWithAuth = true;
+                                } catch (regErr) {
+                                    // Email/Password not enabled yet in Firebase Console: fall back to the previous method
+                                    if (String(regErr && regErr.code) !== 'auth/operation-not-allowed') throw regErr;
+                                    try { localStorage.setItem('alosta_free_auth_off', '1'); } catch (e) {}
+                                }
+                            }
+                            if (!registeredWithAuth) {
+                                await db.collection('admins').doc(username).set({ ...newAdminDoc, ...AlOstaCrypto.buildProtectedCredentials(d.p, username) });
+                            }
                             recordDeviceRegistrationSuccess();
                             localStorage.setItem('alosta_last_u', username);
                             localStorage.setItem('alosta_last_phone', cleanPhone);
@@ -17773,7 +18152,21 @@
                 AlOstaCrypto.saveSecureSession('cw_v42_s', x);
                 setS(x);
             };
-            const out = () => {
+            const out = async () => {
+                // v1.0.49: upload pending changes FIRST, while still signed in as this account,
+                // then clear the device cache, and only then drop the server session.
+                try {
+                    if (db && typeof db.resetLocalCache === 'function') {
+                        const res = await db.resetLocalCache(false);
+                        if (res && res.cleared === false && res.pending > 0) {
+                            const proceed = window.confirm(lang === 'ar'
+                                ? `⚠️ يوجد ${res.pending} تعديل لم يُرفع للخادم بعد (الإنترنت ضعيف أو مقطوع).\nإذا خرجت الآن قد تضيع هذه التعديلات.\n\nهل تريد الخروج على أي حال؟`
+                                : `⚠️ ${res.pending} change(s) have not reached the server yet.\nLogging out now may lose them.\n\nLog out anyway?`);
+                            if (!proceed) return;
+                            await db.resetLocalCache(true);
+                        }
+                    }
+                } catch (e) {}
                 try {
                     if (window.AndroidApp && typeof window.AndroidApp.clearNotificationProfile === 'function') {
                         window.AndroidApp.clearNotificationProfile();
@@ -17789,8 +18182,41 @@
                     }
                 } catch (e) {}
                 localStorage.removeItem('cw_v42_s');
+                try { await AlOstaServerAuth.signOut(); } catch (e) {}
                 setS(null);
             };
+
+            // v1.0.49: a session saved before the switch to Firebase Authentication (anonymous) or one that belongs
+            // to another account is asked to log in again, so every account moves to the protected system.
+            useEffect(() => {
+                if (!FreeAuth || !s || !['admin', 'worker'].includes(s.type) || !(window.firebase && firebase.auth)) return;
+                let finished = false;
+                let stop = () => {};
+                try {
+                    stop = firebase.auth().onAuthStateChanged(async (u) => {
+                        if (finished || !u) return;
+                        finished = true;
+                        try { stop(); } catch (e) {}
+                        if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+                        let providerOff = false;
+                        try { providerOff = localStorage.getItem('alosta_free_auth_off') === '1'; } catch (e) {}
+                        if (u.isAnonymous) {
+                            if (providerOff) return;
+                            triggerToast(lang === 'ar'
+                                ? '🔐 تم تحديث نظام الحماية. يرجى تسجيل الدخول مرة أخرى.'
+                                : '🔐 Security upgraded. Please log in again.');
+                            out();
+                            return;
+                        }
+                        try {
+                            const accountId = s.type === 'admin' ? s.data : (s.data && s.data.id);
+                            const link = await firebase.firestore().collection('auth_links').doc(u.uid).get();
+                            if (link.exists && String(link.data().accountId) !== String(accountId)) out();
+                        } catch (e) {}
+                    });
+                } catch (e) {}
+                return () => { finished = true; try { stop(); } catch (e) {} };
+            }, [s && s.type, s && (s.type === 'admin' ? s.data : s.data && s.data.id)]);
 
             return (
                 <ErrorBoundary>

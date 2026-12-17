@@ -17,7 +17,7 @@
             if (l) l.style.display = 'none';
         })();
 
-        const APP_VERSION = "1.0.46";
+        const APP_VERSION = "1.0.49";
         const { useState, useEffect, useMemo, useRef } = React;
 
         const firebaseConfig = {
@@ -435,6 +435,10 @@
                 buildSafeStoreContactPayload
             };
         })();
+
+        // v1.0.49: free Firebase Authentication helpers (password resets create a new auth account)
+        const FreeAuth = window.AlOstaFreeAuth || null;
+        if (FreeAuth) FreeAuth.configure({ sha256Hex: AlOstaCrypto.sha256Hex, firebaseConfig });
 
         // =========================================================================
         // CONSTANTS & CATALOGS (100% Synchronized with src/app-source.jsx)
@@ -2967,6 +2971,24 @@
                         if (verifierEpoch) payload.verifierEpoch = verifierEpoch;
                         await db.collection('platform_admins').doc(uid).set(payload, { merge: true });
                         try { sessionStorage.setItem('alosta_dash_unlock_uid', uid); } catch (e) {}
+                        // v1.0.47: when server auth is enabled, also obtain the server-verified platformAdmin claim
+                        if (adminProof) {
+                            try {
+                                const cfgSnap = await db.collection('settings').doc('app_config').get();
+                                const cfg = (cfgSnap && cfgSnap.data && cfgSnap.data()) || {};
+                                if (cfg.serverAuthEnabled === true || cfg.serverAuthRequired === true) {
+                                    const u = firebase.auth().currentUser;
+                                    const idToken = u ? await u.getIdToken() : '';
+                                    const pid = (firebase.app().options || {}).projectId;
+                                    const res = await fetch(`https://europe-west1-${pid}.cloudfunctions.net/claimPlatformAdmin`, {
+                                        method: 'POST',
+                                        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
+                                        body: JSON.stringify({ data: { adminProof } })
+                                    });
+                                    if (res.ok && u) await u.getIdToken(true);
+                                }
+                            } catch (claimErr) {}
+                        }
                     }
                     return uid;
                 } catch (e) {
@@ -3489,7 +3511,8 @@
                         return;
                     }
 
-                    const credPatch = newPwd.length >= 4
+                    // v1.0.49: passwords live in Firebase Authentication; the document keeps no hash
+                    const credPatch = (newPwd.length >= 4 && !FreeAuth)
                         ? AlOstaCrypto.buildProtectedCredentials(newPwd, targetId, !isNew)
                         : {};
 
@@ -3510,6 +3533,13 @@
                     if (isNew) updates.createdAt = new Date().toISOString();
 
                     await db.collection('admins').doc(targetId).set(updates, { merge: true });
+                    if (FreeAuth && newPwd.length >= 4) {
+                        try {
+                            await FreeAuth.assignNewCredentials('admin', targetId, { ...(editingContractor || {}), ...updates }, newPwd);
+                        } catch (authErr) {
+                            addToast('⚠️ حُفظت البيانات لكن تعذّر تعيين كلمة المرور: فعّل Email/Password في Firebase Authentication', 'error');
+                        }
+                    }
                     setEditingContractor(null);
                     addToast(isNew
                         ? `✓ تم إنشاء حساب المقاول "${updates.name}" بنجاح!`
@@ -3630,7 +3660,7 @@
                     const cleanPhone = String(f.phone.value || '').trim();
                     const loginCode = String(f.loginCode?.value || editingWorker.loginCode || generateWorkerLoginCode()).trim().toUpperCase();
 
-                    const credPatch = newPwd.length >= 4
+                    const credPatch = (newPwd.length >= 4 && !FreeAuth)
                         ? AlOstaCrypto.buildProtectedCredentials(newPwd, cleanPhone || targetId, !isNew)
                         : {};
 
@@ -3656,6 +3686,13 @@
                     if (isNew) updates.createdAt = new Date().toISOString();
 
                     await db.collection('workers').doc(targetId).set(updates, { merge: true });
+                    if (FreeAuth && newPwd.length >= 4) {
+                        try {
+                            await FreeAuth.assignNewCredentials('worker', targetId, { ...(editingWorker || {}), ...updates }, newPwd);
+                        } catch (authErr) {
+                            addToast('⚠️ حُفظت البيانات لكن تعذّر تعيين كلمة المرور: فعّل Email/Password في Firebase Authentication', 'error');
+                        }
+                    }
                     setEditingWorker(null);
                     addToast(isNew
                         ? `✓ تمت إضافة الحرفي "${updates.name}" بنجاح (الكود: ${loginCode})!`

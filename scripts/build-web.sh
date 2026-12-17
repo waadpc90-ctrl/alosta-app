@@ -15,6 +15,15 @@ cp vendor/alosta-engine.js vendor/app-compiled.js vendor/dashboard-compiled.js a
 cp index.html dashboard.html download.html privacy-policy.html sw.js public/
 cp vendor/alosta-engine.js vendor/app-compiled.js vendor/dashboard-compiled.js public/vendor/
 
+echo "[2b] Syncing downloadable APKs & bundle zip to public/ (never ship an empty zip)..."
+if [ -f AlOsta_App.apk ] && [ -f AlOsta_Dashboard.apk ]; then
+  rm -f AlOsta_All_APKs.zip && zip -q -j AlOsta_All_APKs.zip AlOsta_App.apk AlOsta_Dashboard.apk
+  cp AlOsta_App.apk AlOsta_Dashboard.apk AlOsta_All_APKs.zip public/
+fi
+
+echo "[2c] Regenerating server-side legacy password verifier from the client source..."
+node scripts/gen-legacy-verify.js
+
 echo "[3/3] Running full Node test suite..."
 node --test tests/*.test.js
 echo "Build & sync completed cleanly."

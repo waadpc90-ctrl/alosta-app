@@ -285,6 +285,31 @@
         }
     };
 
+    // v1.0.47: remove every cached collection (called on logout)
+    const clearSnapshotAsync = async () => {
+        const db = await openDb();
+        if (!db) return false;
+        try {
+            const colIndex = await idbGet(COL_INDEX_KEY);
+            const names = Array.isArray(colIndex) ? colIndex : [];
+            return await new Promise((resolve) => {
+                try {
+                    const tx = db.transaction(STORE_NAME, 'readwrite');
+                    const objStore = tx.objectStore(STORE_NAME);
+                    names.forEach((c) => objStore.delete(COL_PREFIX + c));
+                    objStore.delete(COL_INDEX_KEY);
+                    objStore.delete(LEGACY_RECORD_KEY);
+                    tx.oncomplete = () => resolve(true);
+                    tx.onerror = () => resolve(false);
+                } catch (e) {
+                    resolve(false);
+                }
+            });
+        } catch (e) {
+            return false;
+        }
+    };
+
     const saveSnapshotAsync = async (storeObj) => {
         if (!storeObj || typeof storeObj !== 'object') return false;
         return await saveCollectionsAsync(storeObj, Object.keys(storeObj));
@@ -378,6 +403,7 @@
     global.AlOstaIndexedVault = Object.freeze({
         loadSnapshotAsync,
         saveSnapshotAsync,
+        clearSnapshotAsync,
         saveCollectionsAsync,
         getMediaBlobAsync,
         saveMediaBlobAsync,

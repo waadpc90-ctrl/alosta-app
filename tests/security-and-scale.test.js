@@ -31,7 +31,7 @@ test('1. Firestore security rules cover ratings, announcements, worker_telemetry
     const rules = fs.readFileSync(path.join(ROOT, 'firestore.rules'), 'utf8');
     assert.ok(rules.includes('match /ratings/{ratingId}'), 'Missing ratings rule');
     assert.ok(rules.includes('match /announcements/{annId}'), 'Missing announcements rule');
-    assert.ok(rules.includes('match /worker_telemetry/{workerId}'), 'Missing worker_telemetry rule');
+    assert.ok(/match \/worker_telemetry\/\{(workerId|docId)\}/.test(rules), 'Missing worker_telemetry rule');
     assert.ok(rules.includes('match /admins/{adminId}'), 'Missing admins rule');
     assert.ok(rules.includes('match /workers/{workerId}'), 'Missing workers rule');
     assert.ok(rules.includes('request.resource.data[field] == null'), 'Numeric guards must tolerate null optional fields');
@@ -213,15 +213,15 @@ test('4. AlOstaCrypto v3 produces unique random-salted hashes, verifies correctl
     assert.equal(C.sanitizeImageUrl('javascript:alert(1)'), '');
 });
 
-test('5. Slim index.html, static pre-compiled Tailwind CSS, Service Worker v1.0.46 Network-First, and synced root PWA files', () => {
+test('5. Slim index.html, static pre-compiled Tailwind CSS, Service Worker v1.0.49 Network-First, and synced root PWA files', () => {
     const assetHtml = fs.readFileSync(path.join(ROOT, 'app/src/main/assets/index.html'), 'utf8');
     const rootHtml = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
     assert.equal(assetHtml, rootHtml, 'Root index.html must match assets index.html');
     assert.ok(assetHtml.length < 40_000, `index.html should be slim (<40KB), got ${assetHtml.length} bytes`);
     assert.ok(!assetHtml.includes('id="app-jsx-bundle"'), 'Inert 1.1MB JSX bundle must be removed from index.html');
-    assert.ok(/const\s+APP_VERSION\s*=\s*"1\.0\.46";/.test(assetHtml), 'Gradle APP_VERSION 1.0.46 marker must exist');
-    assert.ok(assetHtml.includes('./vendor/app-tailwind.css?v=v1_0_46'), 'index.html must load pre-compiled app-tailwind.css');
-    assert.ok(assetHtml.includes('./vendor/app-compiled.js?v=v1_0_46'), 'index.html must load v1_0_46 app-compiled.js');
+    assert.ok(/const\s+APP_VERSION\s*=\s*"1\.0\.49";/.test(assetHtml), 'Gradle APP_VERSION 1.0.49 marker must exist');
+    assert.ok(assetHtml.includes('./vendor/app-tailwind.css?v=v1_0_49'), 'index.html must load pre-compiled app-tailwind.css');
+    assert.ok(assetHtml.includes('./vendor/app-compiled.js?v=v1_0_49'), 'index.html must load v1_0_49 app-compiled.js');
     assert.ok(!assetHtml.includes('tailwindcss.js'), 'Runtime tailwindcss.js script must be removed');
     assert.ok(assetHtml.includes('keepInputAboveKeyboard'), 'Precision keyboard guardian must exist in index.html');
     assert.ok(assetHtml.includes('__setNativeKbHeight'), 'Zero-flicker native IME bridge must exist in index.html');
@@ -235,8 +235,8 @@ test('5. Slim index.html, static pre-compiled Tailwind CSS, Service Worker v1.0.
     const sw = fs.readFileSync(path.join(ROOT, 'app/src/main/assets/sw.js'), 'utf8');
     const rootSw = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
     assert.equal(sw, rootSw, 'Root sw.js must match assets sw.js');
-    assert.ok(sw.includes('alosta-pwa-v1.0.46'));
-    assert.ok(sw.includes('./vendor/app-tailwind.css?v=v1_0_46'));
+    assert.ok(sw.includes('alosta-pwa-v1.0.49'));
+    assert.ok(sw.includes('./vendor/app-tailwind.css?v=v1_0_49'));
     assert.ok(sw.includes("url.includes('app-compiled.js')"), 'sw.js must use Network-First for app-compiled.js');
     assert.ok(sw.includes("url.includes('dashboard-compiled.js')"), 'sw.js must use Network-First for dashboard-compiled.js');
 
@@ -245,8 +245,8 @@ test('5. Slim index.html, static pre-compiled Tailwind CSS, Service Worker v1.0.
     assert.equal(assetDashHtml, rootDashHtml, 'Root dashboard.html must match assets dashboard.html');
     const appCompiled = fs.readFileSync(path.join(ROOT, 'app/src/main/assets/vendor/app-compiled.js'), 'utf8');
     const dashCompiled = fs.readFileSync(path.join(ROOT, 'app/src/main/assets/vendor/dashboard-compiled.js'), 'utf8');
-    assert.ok(/APP_VERSION\s*=\s*"1\.0\.46"/.test(appCompiled), 'Compiled app-compiled.js MUST be updated to APP_VERSION 1.0.46');
-    assert.ok(/APP_VERSION\s*=\s*"1\.0\.46"/.test(dashCompiled), 'Compiled dashboard-compiled.js MUST be updated to APP_VERSION 1.0.46');
+    assert.ok(/APP_VERSION\s*=\s*"1\.0\.49"/.test(appCompiled), 'Compiled app-compiled.js MUST be updated to APP_VERSION 1.0.49');
+    assert.ok(/APP_VERSION\s*=\s*"1\.0\.49"/.test(dashCompiled), 'Compiled dashboard-compiled.js MUST be updated to APP_VERSION 1.0.49');
     assert.ok(/[a-zA-Z_$][\w$]*\?React\.createElement\(MainStatsCard,/.test(appCompiled), 'MainStatsCard must ONLY render inside selectedProject view');
     assert.ok(appCompiled.includes('fab-above-dock max-w-xl mx-auto no-print'), 'Sticky floating cart bar must be wired in Store');
     assert.ok(!appCompiled.includes('تسريع الإشعارات والدفع اللحظي المجاني'), 'Instant Push settings card must be removed from Main App');
@@ -259,7 +259,7 @@ test('5. Slim index.html, static pre-compiled Tailwind CSS, Service Worker v1.0.
 test('6. Portal server, Kotlin modularization, telemetry isolation, pagination, and worker rating UI are wired', () => {
     // Portal server checks
     const serverSrc = fs.readFileSync(path.join(ROOT, 'portal-server.js'), 'utf8');
-    assert.ok(serverSrc.includes("const PORTAL_VERSION = '1.0.46'"), 'portal-server.js must be v1.0.46');
+    assert.ok(serverSrc.includes("const PORTAL_VERSION = '1.0.49'"), 'portal-server.js must be v1.0.49');
     assert.ok(serverSrc.includes('waadpc90-ctrl.github.io/alosta-app'), 'portal-server.js must point to active alosta-app GitHub Pages repo');
     assert.ok(serverSrc.includes('FIREBASE_ADMIN_TOKEN'), 'portal-server.js must gate Firestore PATCH with admin token');
     assert.ok(!serverSrc.includes("'Access-Control-Allow-Origin': '*'"), 'Wildcard CORS must be removed from portal-server.js');
@@ -284,7 +284,7 @@ test('6. Portal server, Kotlin modularization, telemetry isolation, pagination, 
 
     // App source architecture & UX checks
     const appSrc = fs.readFileSync(path.join(ROOT, 'src/app-source.jsx'), 'utf8');
-    assert.ok(appSrc.includes('const APP_VERSION = "1.0.46";'));
+    assert.ok(appSrc.includes('const APP_VERSION = "1.0.49";'));
     assert.ok(appSrc.includes('window.__alOstaHandleBack = () => AlOstaBackStack.handleBack();'), 'Global AlOstaBackStack bridge must be exposed on window');
     assert.ok(appSrc.includes('const ProminentBackButton ='), 'High-contrast ProminentBackButton component must exist');
     assert.ok(appSrc.includes('const openShowroomDetail ='), '2-Level Store UX openShowroomDetail must exist');
@@ -579,7 +579,7 @@ test('11. Audit Remediation & First-Run Setup Hardening (v1.0.45): Instant Admin
     assert.ok(appSrc.length > 1_000_000, `src/app-source.jsx must be intact (>1MB), got ${appSrc.length} bytes`);
 });
 
-test('12. Deep Audit Hardening (v1.0.46): Full Bridge Origin Lockdown, Fail-Closed Vault, BootReceiver, Backup Rules, R8 Minify, Privacy Policy & Blaze Ownership Kit', () => {
+test('12. Deep Audit Hardening (v1.0.49): Full Bridge Origin Lockdown, Fail-Closed Vault, BootReceiver, Backup Rules, R8 Minify, Privacy Policy & Blaze Ownership Kit', () => {
     const mainKt = fs.readFileSync(path.join(ROOT, 'app/src/main/java/com/example/MainActivity.kt'), 'utf8');
     const vaultKt = fs.readFileSync(path.join(ROOT, 'app/src/main/java/com/example/AlOstaSecurityVault.kt'), 'utf8');
     const manifestXml = fs.readFileSync(path.join(ROOT, 'app/src/main/AndroidManifest.xml'), 'utf8');
@@ -589,7 +589,7 @@ test('12. Deep Audit Hardening (v1.0.46): Full Bridge Origin Lockdown, Fail-Clos
     const appGradle = fs.readFileSync(path.join(ROOT, 'app/build.gradle.kts'), 'utf8');
     const privacyHtml = fs.readFileSync(path.join(ROOT, 'privacy-policy.html'), 'utf8');
     const blazeRules = fs.readFileSync(path.join(ROOT, 'firebase-blaze-upgrade/firestore.ownership.rules'), 'utf8');
-    const blazeFn = fs.readFileSync(path.join(ROOT, 'firebase-blaze-upgrade/functions-index.js'), 'utf8');
+    const blazeFn = fs.readFileSync(path.join(ROOT, 'firebase-blaze-upgrade/functions/index.js'), 'utf8');
     const buildSh = fs.readFileSync(path.join(ROOT, 'scripts/build-web.sh'), 'utf8');
 
     // 1. Every single @JavascriptInterface method in AndroidAppBridge enforces isTrustedCallerOrigin()

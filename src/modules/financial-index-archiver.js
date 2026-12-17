@@ -107,7 +107,7 @@
                 if (ws) {
                     if (a.status !== 'absent') ws.activeDays += 1;
                     if (typeof calcWageFn === 'function') {
-                        ws.wageEarned += calcWageFn(a.status, ws.officialWage);
+                        ws.wageEarned += calcWageFn(a.status, (Number(a.wageAtEntry) > 0 ? Number(a.wageAtEntry) : ws.officialWage));
                     }
                 }
             }
@@ -184,7 +184,7 @@
                 const a = fAtt[i];
                 const wk = workerMap.get(a?.workerId);
                 if (wk && typeof getWageFn === 'function' && typeof calcWageFn === 'function') {
-                    const w = calcWageFn(a.status, getWageFn(wk));
+                    const w = calcWageFn(a.status, (Number(a.wageAtEntry) > 0 ? Number(a.wageAtEntry) : getWageFn(wk)));
                     wageCost += w;
                     if (a.settled) settledWageCost += w;
                 }

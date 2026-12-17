@@ -1,15 +1,14 @@
-const CACHE_NAME = 'alosta-pwa-v1.0.46';
+const CACHE_NAME = 'alosta-pwa-v1.0.49';
 const CORE_SHELL = [
-  './vendor/app-tailwind.css?v=v1_0_46',
+  './vendor/app-tailwind.css?v=v1_0_49',
   './vendor/react.production.min.js',
   './vendor/react-dom.production.min.js',
   './vendor/qrious.min.js',
   './vendor/firebase-app.js',
   './vendor/firebase-auth.js',
   './vendor/firebase-firestore.js',
-  './vendor/lucide.min.js',
-  './vendor/alosta-engine.js?v=v1_0_46',
-  './vendor/app-compiled.js?v=v1_0_46',
+  './vendor/alosta-engine.js?v=v1_0_49',
+  './vendor/app-compiled.js?v=v1_0_49',
   './apple-touch-icon.png',
   './app-icon-192.png',
   './app-icon-512.png'
