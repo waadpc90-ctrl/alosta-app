@@ -11,6 +11,7 @@
     <meta name="apple-mobile-web-app-title" content="الأسطة">
     <meta name="theme-color" content="#4f46e5">
     <meta name="format-detection" content="telephone=no">
+    <meta name="referrer" content="strict-origin-when-cross-origin">
     <link rel="apple-touch-icon" href="./apple-touch-icon.png">
     <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
     <link rel="apple-touch-icon" sizes="167x167" href="./apple-touch-icon.png">
@@ -521,66 +522,35 @@
             100% { left: 200%; }
         }
 
-        /* Proportional High-Contrast Back Button (Aligned with header/modal button scale across Light, Dark & Sunlight Modes) */
-        .alosta-back-btn {
-            height: 36px;
-            min-height: 36px;
-            padding: 0 10px;
-            border-radius: 12px;
-            font-weight: 800;
-            font-size: 12px;
-            line-height: 1;
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            gap: 4px;
-            flex-shrink: 0;
-            user-select: none;
-            -webkit-tap-highlight-color: transparent;
-            transition: transform 0.14s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.18s ease, filter 0.18s ease;
-        }
-        .alosta-back-btn:active {
-            transform: scale(0.94);
-            filter: brightness(0.95);
-        }
-        .alosta-back-btn--primary {
-            background: linear-gradient(135deg, #4f46e5 0%, #7c3aed 100%);
-            color: #ffffff;
-            border: 1.5px solid rgba(199, 210, 254, 0.85);
-            box-shadow: 0 3px 10px -2px rgba(79, 70, 229, 0.45), 0 0 0 1px rgba(79, 70, 229, 0.14);
-        }
-        .dark .alosta-back-btn--primary {
-            background: linear-gradient(135deg, #6366f1 0%, #8b5cf6 100%);
-            border: 1.5px solid rgba(224, 231, 255, 0.65);
-            box-shadow: 0 3px 12px -2px rgba(99, 102, 241, 0.52), 0 0 0 1px rgba(129, 140, 248, 0.22);
-        }
-        .alosta-back-btn--banner {
-            background: linear-gradient(135deg, #fbbf24 0%, #f59e0b 100%);
-            color: #0f172a;
-            border: 1.5px solid rgba(254, 243, 199, 0.92);
-            box-shadow: 0 3px 10px -2px rgba(245, 158, 11, 0.48), 0 0 0 1px rgba(251, 191, 36, 0.22);
-        }
-        .alosta-back-btn--modal {
-            height: 34px;
-            min-height: 34px;
-            padding: 0 10px;
-            border-radius: 11px;
-            background: linear-gradient(135deg, #f43f5e 0%, #e11d48 100%);
-            color: #ffffff;
-            border: 1.5px solid rgba(254, 205, 211, 0.8);
-            box-shadow: 0 3px 10px -2px rgba(225, 29, 72, 0.42);
-        }
-        html.sunlight-mode .alosta-back-btn--primary {
-            background: #1e1b4b !important;
-            color: #fde047 !important;
-            border: 2px solid #fde047 !important;
-            box-shadow: 0 3px 8px rgba(0, 0, 0, 0.42) !important;
-        }
-        html.sunlight-mode .alosta-back-btn--modal {
-            background: #9f1239 !important;
-            color: #ffffff !important;
-            border: 2px solid #ffffff !important;
-        }
+        /* Executive Top App Header & Unified 36px Control Rhythm */
+        .alosta-header-bar{background:rgba(255,255,255,.96);border-bottom:1px solid rgba(99,102,241,.14);box-shadow:0 6px 20px -12px rgba(15,23,42,.16);padding:max(10px,env(safe-area-inset-top)) 12px 10px 12px!important}
+        .dark .alosta-header-bar{background:rgba(11,18,34,.96);border-bottom:1px solid rgba(99,102,241,.2);box-shadow:0 8px 24px -10px rgba(0,0,0,.55)}
+        .alosta-header-avatar{width:36px;height:36px;min-width:36px;border-radius:12px;background:linear-gradient(135deg,#4f46e5 0%,#6366f1 55%,#7c3aed 100%);color:#fff;display:inline-flex;align-items:center;justify-content:center;position:relative;flex-shrink:0;box-shadow:0 4px 12px -3px rgba(79,70,229,.45),inset 0 1px 0 rgba(255,255,255,.25)}
+        .alosta-header-btn{width:36px;height:36px;min-width:36px;border-radius:12px;background:#f1f5f9;color:#334155;border:1px solid rgba(148,163,184,.34);box-shadow:0 1px 2px rgba(15,23,42,.05);display:inline-flex;align-items:center;justify-content:center;position:relative;flex-shrink:0;transition:transform .14s cubic-bezier(.22,1,.36,1),background-color .16s ease}
+        .alosta-header-btn:active{transform:scale(.93)}
+        .dark .alosta-header-btn{background:rgba(30,41,59,.92);color:#e2e8f0;border-color:rgba(100,116,139,.42);box-shadow:0 2px 6px rgba(0,0,0,.28)}
+        .alosta-header-btn--alert{background:linear-gradient(135deg,#fffbeb 0%,#fef3c7 100%);color:#b45309;border-color:rgba(245,158,11,.45)}
+        .dark .alosta-header-btn--alert{background:rgba(120,53,15,.42);color:#fbbf24;border-color:rgba(245,158,11,.42)}
+        .alosta-header-actions{display:inline-flex;align-items:center;gap:6px;flex-shrink:0}
+        .alosta-header-title{font-size:14.5px;font-weight:900;line-height:1.25;letter-spacing:-.01em;color:#0f172a}
+        .dark .alosta-header-title{color:#f8fafc}
+        .alosta-header-sub{font-size:11px;font-weight:700;line-height:1.25;color:#4f46e5}
+        .dark .alosta-header-sub{color:#a5b4fc}
+        .alosta-pro-chip{height:20px;padding:0 7px;border-radius:999px;font-size:10px;font-weight:900;line-height:1;letter-spacing:.02em;background:linear-gradient(135deg,#fde047 0%,#f59e0b 100%);color:#422006;border:1px solid rgba(217,119,6,.45);box-shadow:0 2px 6px -2px rgba(245,158,11,.55),inset 0 1px 0 rgba(255,255,255,.55);display:inline-flex;align-items:center;gap:3px;flex-shrink:0;transition:transform .14s ease}
+        .alosta-pro-chip:active,.alosta-upgrade-chip:active{transform:scale(.94)}
+        .alosta-upgrade-chip{height:20px;padding:0 7px;border-radius:999px;font-size:10px;font-weight:800;line-height:1;background:#fffbeb;color:#b45309;border:1px solid rgba(245,158,11,.45);display:inline-flex;align-items:center;gap:3px;flex-shrink:0;transition:transform .14s ease}
+        .dark .alosta-upgrade-chip{background:rgba(120,53,15,.35);color:#fbbf24;border-color:rgba(245,158,11,.45)}
+        html.sunlight-mode .alosta-header-btn{border-width:1.5px!important;border-color:#1e293b!important}
+
+        /* Proportional High-Contrast Back Button */
+        .alosta-back-btn{height: 36px;min-height:36px;padding:0 11px;border-radius:12px;font-weight:800;font-size:12px;line-height:1;display:inline-flex;align-items:center;justify-content:center;gap:5px;flex-shrink:0;user-select:none;-webkit-tap-highlight-color:transparent;transition:transform .14s cubic-bezier(.22,1,.36,1),box-shadow .18s ease,filter .18s ease}
+        .alosta-back-btn:active{transform:scale(.94);filter:brightness(.95)}
+        .alosta-back-btn--primary{background:linear-gradient(135deg,#4f46e5 0%,#6366f1 55%,#7c3aed 100%);color:#fff;border:1px solid rgba(199,210,254,.55);box-shadow:0 4px 12px -3px rgba(79,70,229,.45),inset 0 1px 0 rgba(255,255,255,.22)}
+        .dark .alosta-back-btn--primary{background:linear-gradient(135deg,#4f46e5 0%,#6366f1 100%);border:1px solid rgba(165,180,252,.42);box-shadow:0 4px 14px -3px rgba(79,70,229,.52),inset 0 1px 0 rgba(255,255,255,.16)}
+        .alosta-back-btn--banner{background:linear-gradient(135deg,#fbbf24 0%,#f59e0b 100%);color:#0f172a;border:1.5px solid rgba(254,243,199,.92);box-shadow:0 3px 10px -2px rgba(245,158,11,.48),0 0 0 1px rgba(251,191,36,.22)}
+        .alosta-back-btn--modal{height: 34px;min-height:34px;padding:0 10px;border-radius:11px;background:linear-gradient(135deg,#f43f5e 0%,#e11d48 100%);color:#fff;border:1.5px solid rgba(254,205,211,.8);box-shadow:0 3px 10px -2px rgba(225,29,72,.42)}
+        html.sunlight-mode .alosta-back-btn--primary{background:#1e1b4b!important;color:#fde047!important;border:2px solid #fde047!important;box-shadow:0 3px 8px rgba(0,0,0,.42)!important}
+        html.sunlight-mode .alosta-back-btn--modal{background:#9f1239!important;color:#fff!important;border:2px solid #fff!important}
 
         @media print {
             .no-print, header, nav, .nav-dock-wrapper, .btn-press, .fixed {

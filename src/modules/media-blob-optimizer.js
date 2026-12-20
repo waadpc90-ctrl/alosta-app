@@ -32,9 +32,19 @@
      * Compresses an image File/Blob using adaptive WebP (or JPEG fallback) with iterative quality
      * reduction so output stays under maxBytes (default 52KB).
      */
+    const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif', 'image/heic', 'image/heif', 'image/avif']);
+    const MAX_RAW_UPLOAD_BYTES = 8 * 1024 * 1024;
+
     const compressImageAdaptive = (file, maxDim = 520, initialQuality = 0.78, maxBytes = 52000) =>
         new Promise((resolve, reject) => {
             if (!file) return reject(new Error('NO_FILE'));
+            const mimeType = String(file.type || '').toLowerCase().trim();
+            if (!mimeType || !ALLOWED_IMAGE_MIMES.has(mimeType)) {
+                return reject(new Error('INVALID_IMAGE_TYPE'));
+            }
+            if (typeof file.size === 'number' && file.size > MAX_RAW_UPLOAD_BYTES) {
+                return reject(new Error('IMAGE_TOO_LARGE'));
+            }
             const reader = new FileReader();
             reader.onload = (ev) => {
                 const img = new Image();

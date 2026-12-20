@@ -4763,7 +4763,8 @@
                         type="button"
                         onClick={() => { haptic(); setOpenSettings(true); }}
                         title={lang === 'ar' ? 'إعدادات التطبيق' : 'App Settings'}
-                        className="p-2 bg-slate-200/80 dark:bg-slate-700/80 text-slate-700 dark:text-slate-200 rounded-xl active:scale-95 transition-all flex items-center justify-center border border-slate-300/60 dark:border-slate-600/60"
+                        aria-label={lang === 'ar' ? 'إعدادات التطبيق' : 'App Settings'}
+                        className="alosta-header-btn"
                     >
                         <Icon name="settings" size={18} />
                     </button>
@@ -8138,8 +8139,8 @@
 
             return (
                 <div data-view={view} className="app-height app-surface-bg text-slate-800 dark:text-slate-100 overflow-hidden relative">
-                    <header className="glass px-3 py-2.5 flex justify-between items-center gap-2 shadow-xs no-print z-40 shrink-0 sticky top-0">
-                        <div className="flex items-center gap-2.5 min-w-0">
+                    <header className="alosta-header-bar flex justify-between items-center gap-2.5 no-print z-40 shrink-0 sticky top-0">
+                        <div className="flex items-center gap-2.5 flex-1 min-w-0">
                             {headerBackConfig ? (
                                 <ProminentBackButton
                                     onClick={headerBackConfig.onClick}
@@ -8148,45 +8149,15 @@
                                     variant="primary"
                                 />
                             ) : (
-                                <div className="w-9 h-9 rounded-2xl bg-gradient-to-br from-indigo-600 via-indigo-600 to-violet-600 text-white flex items-center justify-center shadow-md shadow-indigo-600/25 shrink-0">
+                                <div className="alosta-header-avatar">
                                     <Icon name="hard-hat" size={17} />
                                 </div>
                             )}
-                            <div className="min-w-0">
-                                <div className="flex items-center gap-1.5">
-                                    <h1 className="font-black text-sm text-slate-800 dark:text-slate-100 truncate max-w-[165px] leading-tight">
+                            <div className="flex-1 min-w-0">
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                    <h1 className="alosta-header-title truncate">
                                         {headerBackConfig ? headerBackConfig.title : adminId}
                                     </h1>
-                                    <span
-                                        className={`w-2 h-2 rounded-full shrink-0 ${
-                                            syncStatusInfo.status === 'offline' || syncStatusInfo.pendingCount > 0
-                                                ? 'bg-amber-500 animate-pulse'
-                                                : syncStatusInfo.status === 'syncing'
-                                                    ? 'bg-indigo-500 animate-pulse'
-                                                    : 'bg-emerald-500'
-                                        }`}
-                                        title={
-                                            syncStatusInfo.pendingCount > 0
-                                                ? (lang === 'ar' ? `بانتظار المزامنة (${syncStatusInfo.pendingCount})` : `Pending sync (${syncStatusInfo.pendingCount})`)
-                                                : (lang === 'ar' ? 'متصل ومتزامن مع السحابة' : 'Synced with Cloud')
-                                        }
-                                    ></span>
-                                    {syncStatusInfo.pendingCount > 0 && (
-                                        <button
-                                            type="button"
-                                            onClick={() => {
-                                                haptic();
-                                                if (db && typeof db.flushPendingOps === 'function') {
-                                                    db.flushPendingOps();
-                                                    addToast(lang === 'ar' ? 'جاري مزامنة السجلات المعلّقة مع السحابة...' : 'Syncing pending records...');
-                                                }
-                                            }}
-                                            className="px-2 py-0.5 rounded-md text-[10px] font-black bg-amber-100 dark:bg-amber-950/70 text-amber-700 dark:text-amber-300 border border-amber-300/60 dark:border-amber-700/60 shrink-0 btn-press"
-                                            title={lang === 'ar' ? 'اضغط لإعادة المزامنة الآن' : 'Tap to retry sync now'}
-                                        >
-                                            ⏳ {syncStatusInfo.pendingCount}
-                                        </button>
-                                    )}
                                     {!selectedProject && !openedShowroomId && isContractorPro && (
                                         <button
                                             type="button"
@@ -8196,10 +8167,11 @@
                                                 const expTxt = contractorDaysLeft !== null ? ` (متبقي ${contractorDaysLeft} يوم)` : '';
                                                 addToast(lang === 'ar' ? `👑 باقة المقاول المحترف (Pro • ${pLabel})${expTxt} مفعّلة في حسابك ✓` : '👑 Pro Contractor Plan is Active ✓');
                                             }}
-                                            className="px-2 py-0.5 rounded-full text-[9px] font-black bg-gradient-to-r from-amber-400 to-yellow-500 text-slate-950 shadow-xs border border-amber-300 shrink-0 flex items-center gap-0.5 active:scale-95"
+                                            title={adminProfile?.subscriptionPlanLabel ? `PRO • ${adminProfile.subscriptionPlanLabel}` : 'PRO'}
+                                            className="alosta-pro-chip"
                                         >
                                             <span>👑</span>
-                                            <span>PRO {adminProfile?.subscriptionPlanLabel ? `• ${adminProfile.subscriptionPlanLabel}` : ''}</span>
+                                            <span>PRO</span>
                                         </button>
                                     )}
                                     {!selectedProject && !openedShowroomId && !isContractorPro && isMonetizationActive && (
@@ -8214,23 +8186,60 @@
                                                     billingCycle: 'monthly'
                                                 });
                                             }}
-                                            className="px-2 py-0.5 rounded-full text-[9px] font-black bg-slate-100 dark:bg-slate-800 text-amber-600 dark:text-amber-400 border border-amber-300/70 dark:border-amber-700/70 shrink-0 flex items-center gap-0.5 active:scale-95"
+                                            className="alosta-upgrade-chip"
                                         >
                                             <span>👑</span>
-                                            <span>{isContractorExpired ? (lang === 'ar' ? 'تجديد Pro' : 'Renew Pro') : (lang === 'ar' ? 'ترقية Pro' : 'Go Pro')}</span>
+                                            <span>{isContractorExpired ? (lang === 'ar' ? 'تجديد' : 'Renew') : 'PRO'}</span>
+                                        </button>
+                                    )}
+                                    {syncStatusInfo.pendingCount > 0 && (
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                haptic();
+                                                if (db && typeof db.flushPendingOps === 'function') {
+                                                    db.flushPendingOps();
+                                                    addToast(lang === 'ar' ? 'جاري مزامنة السجلات المعلّقة مع السحابة...' : 'Syncing pending records...');
+                                                }
+                                            }}
+                                            className="px-1.5 py-0.5 rounded-md text-[10px] font-black bg-amber-100 dark:bg-amber-950/70 text-amber-700 dark:text-amber-300 border border-amber-300/60 dark:border-amber-700/60 shrink-0 btn-press"
+                                            title={lang === 'ar' ? 'اضغط لإعادة المزامنة الآن' : 'Tap to retry sync now'}
+                                        >
+                                            ⏳ {syncStatusInfo.pendingCount}
                                         </button>
                                     )}
                                 </div>
-                                <p className="text-[10px] text-indigo-600 dark:text-indigo-400 font-extrabold leading-none mt-0.5 truncate">
-                                    {headerBackConfig ? headerBackConfig.subtitle : activeViewTheme.badge}
-                                </p>
+                                <div className="flex items-center gap-1.5 mt-0.5 min-w-0">
+                                    <span
+                                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                            syncStatusInfo.status === 'offline' || syncStatusInfo.pendingCount > 0
+                                                ? 'bg-amber-500 animate-pulse'
+                                                : syncStatusInfo.status === 'syncing'
+                                                    ? 'bg-indigo-500 animate-pulse'
+                                                    : 'bg-emerald-500'
+                                        }`}
+                                        title={
+                                            syncStatusInfo.pendingCount > 0
+                                                ? (lang === 'ar' ? `بانتظار المزامنة (${syncStatusInfo.pendingCount})` : `Pending sync (${syncStatusInfo.pendingCount})`)
+                                                : (lang === 'ar' ? 'متصل ومتزامن مع السحابة' : 'Synced with Cloud')
+                                        }
+                                    ></span>
+                                    <p className="alosta-header-sub truncate">
+                                        {headerBackConfig ? headerBackConfig.subtitle : activeViewTheme.badge}
+                                    </p>
+                                </div>
                             </div>
                         </div>
-                        <div className="flex gap-1.5 items-center shrink-0">
-                            <button onClick={() => { haptic(); setModals({ req: true }); }} className="p-2 bg-amber-100/90 dark:bg-amber-900/50 text-amber-600 dark:text-amber-400 rounded-xl relative active:scale-95 border border-amber-200/60 dark:border-amber-800/50">
+                        <div className="alosta-header-actions">
+                            <button
+                                type="button"
+                                onClick={() => { haptic(); setModals({ req: true }); }}
+                                aria-label={lang === 'ar' ? 'الإشعارات' : 'Notifications'}
+                                className={`alosta-header-btn ${unreadCount > 0 ? 'alosta-header-btn--alert' : ''}`}
+                            >
                                 <Icon name="bell" size={18} />
                                 {unreadCount > 0 && (
-                                    <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 bg-rose-500 text-white text-[10px] font-black rounded-full flex items-center justify-center shadow">
+                                    <span className="absolute -top-1 -right-1 min-w-[17px] h-[17px] px-1 bg-rose-500 text-white text-[10px] font-black rounded-full flex items-center justify-center shadow ring-2 ring-white dark:ring-slate-900">
                                         {unreadCount}
                                     </span>
                                 )}
@@ -14930,28 +14939,33 @@
 
             return (
                 <div className="app-height app-surface-bg text-slate-800 dark:text-slate-100 overflow-hidden relative">
-                    <header className="glass px-4 py-3 flex justify-between items-center shadow-xs no-print z-40 shrink-0 sticky top-0">
-                        <div>
-                            <div className="flex items-center gap-1.5">
-                                <h1 className="font-black text-base leading-tight">{lW.name}</h1>
+                    <header className="alosta-header-bar flex justify-between items-center gap-2.5 no-print z-40 shrink-0 sticky top-0">
+                        <div className="flex-1 min-w-0">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                                <h1 className="alosta-header-title truncate">{lW.name}</h1>
                                 {lW.isVerifiedPro && (!lW.subscriptionExpiresAt || new Date(lW.subscriptionExpiresAt).getTime() >= Date.now()) && (
-                                    <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 dark:bg-emerald-950/80 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700 flex items-center gap-1">
+                                    <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 dark:bg-emerald-950/80 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700 flex items-center gap-1 shrink-0">
                                         <span>⭐</span>
-                                        <span>{lang === 'ar' ? `أسطة موثّق${lW.subscriptionPlanLabel ? ` • ${lW.subscriptionPlanLabel}` : ''}` : 'Verified Pro'}</span>
+                                        <span>{lang === 'ar' ? 'موثّق' : 'Verified'}</span>
                                     </span>
                                 )}
                             </div>
-                            <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
-                                <p className="text-[10px] text-indigo-600 dark:text-indigo-400 font-bold">
+                            <div className="flex items-center gap-1.5 mt-0.5 min-w-0">
+                                <p className="alosta-header-sub truncate">
                                     {lW.specialty || tr('worker')} • {lW.gov || ''} {w > 0 ? `• ${fmtMoney(w, lang)}` : ''}
                                 </p>
-                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-50 dark:bg-amber-900/40 text-amber-600 dark:text-amber-400 text-[10px] font-black dir-ltr">
+                                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-amber-50 dark:bg-amber-900/40 text-amber-600 dark:text-amber-400 text-[10px] font-black dir-ltr shrink-0">
                                     ⭐ {(lW.ratingScore || 0).toFixed(1)} ({lW.ratingCount || 0})
                                 </span>
                             </div>
                         </div>
-                        <div className="flex gap-1.5 items-center">
-                            <button onClick={() => setProfileModal(true)} className="p-2 bg-slate-200/80 dark:bg-slate-700/80 rounded-xl text-slate-700 dark:text-slate-200 active:scale-95">
+                        <div className="alosta-header-actions">
+                            <button
+                                type="button"
+                                onClick={() => { haptic(); setProfileModal(true); }}
+                                aria-label={lang === 'ar' ? 'تعديل الملف الشخصي' : 'Edit Profile'}
+                                className="alosta-header-btn"
+                            >
                                 <Icon name="edit-3" size={17} />
                             </button>
                             <ThemeLangToggle onLogout={onLogout} />
@@ -16128,7 +16142,15 @@
                             onLogin('admin', username);
                         }
                     }
-                } catch (er) { toast(er.message); setL(false); }
+                } catch (er) {
+                    const rawMsg = String((er && er.message) || '');
+                    const isInternalLeak = /(DocumentReference|FirebaseError|FieldValue|firestore|identitytoolkit|projects\/|admins\/|workers\/|at\s+\w+\s*\(|TypeError|ReferenceError|SyntaxError|PERMISSION_DENIED)/i.test(rawMsg);
+                    const safeMsg = (!rawMsg || isInternalLeak)
+                        ? (lang === 'ar' ? 'حدث خطأ أثناء العملية. يرجى المحاولة مرة أخرى.' : 'An error occurred. Please try again.')
+                        : rawMsg;
+                    toast(safeMsg);
+                    setL(false);
+                }
             };
 
             const isWorker = type === 'worker';
@@ -16589,6 +16611,10 @@
                 return window.AlOstaMediaOptimizer.compressImageAdaptive(file, maxWidth, quality, 56000);
             }
             return new Promise((resolve, reject) => {
+                const allowed = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif', 'image/heic', 'image/heif', 'image/avif']);
+                const mimeType = String((file && file.type) || '').toLowerCase().trim();
+                if (!file || !allowed.has(mimeType)) return reject(new Error('INVALID_IMAGE_TYPE'));
+                if (typeof file.size === 'number' && file.size > 8 * 1024 * 1024) return reject(new Error('IMAGE_TOO_LARGE'));
                 const reader = new FileReader();
                 reader.onload = (ev) => {
                     const img = new Image();
