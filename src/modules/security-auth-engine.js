@@ -28,12 +28,35 @@
         }
     };
 
+    const waitForInitialAuthUser = (auth, timeoutMs = 2500) => {
+        if (auth.currentUser) return Promise.resolve(auth.currentUser);
+        if (typeof auth.onAuthStateChanged !== 'function') return Promise.resolve(null);
+        return new Promise((resolve) => {
+            let settled = false;
+            let unsub = () => {};
+            const done = (u) => {
+                if (settled) return;
+                settled = true;
+                try { unsub(); } catch (e) {}
+                clearTimeout(timer);
+                resolve(u || null);
+            };
+            const timer = setTimeout(() => done(auth.currentUser || null), timeoutMs);
+            try {
+                unsub = auth.onAuthStateChanged((u) => done(u));
+            } catch (e) {
+                done(auth.currentUser || null);
+            }
+        });
+    };
+
     const ensureFirebaseAuthUid = async () => {
         try {
             if (!global.firebase || !global.firebase.auth) return null;
             const auth = global.firebase.auth();
-            if (auth.currentUser && auth.currentUser.uid) {
-                return auth.currentUser.uid;
+            const existing = await waitForInitialAuthUser(auth);
+            if (existing && existing.uid) {
+                return existing.uid;
             }
             const cred = await auth.signInAnonymously();
             return cred && cred.user ? cred.user.uid : null;
@@ -81,18 +104,23 @@
 
     const bindSessionToAuthUid = async (db, roleType, accountId) => {
         try {
-            const uid = await ensureFirebaseAuthUid();
             const fp = getDeviceFingerprint();
-            if (!db || !accountId) return { uid, fp };
+            if (!accountId || !global.firebase || !global.firebase.auth) return { uid: null, fp };
+            const auth = global.firebase.auth();
+            const user = await waitForInitialAuthUser(auth, 3500);
+            // Never overwrite or queue a partial skeleton doc in SmartDB before a real non-anonymous user is active
+            if (!user || !user.uid || user.isAnonymous) return { uid: user ? user.uid : null, fp };
             const col = roleType === 'admin' ? 'admins' : roleType === 'worker' ? 'workers' : null;
-            if (col) {
-                await db.collection(col).doc(String(accountId)).set({
-                    boundAuthUid: uid || 'local_auth',
-                    boundDeviceFp: fp,
-                    lastSecureLoginAt: new Date().toISOString()
-                }, { merge: true });
+            if (col && typeof global.firebase.firestore === 'function' && (!global.navigator || global.navigator.onLine !== false)) {
+                try {
+                    await global.firebase.firestore().collection(col).doc(String(accountId)).update({
+                        boundAuthUid: user.uid,
+                        boundDeviceFp: fp,
+                        lastSecureLoginAt: new Date().toISOString()
+                    });
+                } catch (e) {}
             }
-            return { uid, fp };
+            return { uid: user.uid, fp };
         } catch (e) {
             return { uid: null, fp: getDeviceFingerprint() };
         }

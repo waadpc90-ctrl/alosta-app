@@ -82,8 +82,23 @@
                 }).catch(() => {});
                 window.AlOstaIndexedVault.loadPendingOpsAsync().then((ops) => {
                     if (Array.isArray(ops) && ops.length > 0) {
-                        pendingCloudOps = ops;
-                        flushPendingCloudOps();
+                        // Self-heal: drop stale metadata-only boundAuthUid pending ops from older versions
+                        const cleaned = ops.filter((op) => {
+                            if (!op || !op.data || typeof op.data !== 'object') return true;
+                            if (op.colName !== 'admins' && op.colName !== 'workers') return true;
+                            const ks = Object.keys(op.data);
+                            const isBoundOnly = ks.length > 0 && ks.every((k) => k === 'boundAuthUid' || k === 'boundDeviceFp' || k === 'lastSecureLoginAt');
+                            return !isBoundOnly;
+                        });
+                        if (cleaned.length !== ops.length) {
+                            window.AlOstaIndexedVault.savePendingOpsAsync(cleaned).catch(() => {});
+                        }
+                        pendingCloudOps = cleaned;
+                        if (cleaned.length > 0) {
+                            flushPendingCloudOps();
+                        } else {
+                            window.AlOstaIndexedVault.updateSyncStatus({ status: 'synced', pendingCount: 0 });
+                        }
                     }
                 }).catch(() => {});
             }
@@ -528,31 +543,63 @@
                         emitLocal();
 
                         let rawUnsub = null;
-                        if (rawDb && cloudAvailable) {
+                        let authRetryUnsub = null;
+                        let disposed = false;
+
+                        const attachDocListener = () => {
+                            if (disposed || !rawDb || !cloudAvailable) return;
+                            if (rawUnsub) {
+                                try { rawUnsub(); } catch (e) {}
+                                rawUnsub = null;
+                            }
                             try {
                                 rawUnsub = rawDb.collection(colName).doc(id).onSnapshot(
                                     (snap) => {
-                                        if (hasPendingOpFor(colName, id)) return;
+                                        const docPending = (pendingCloudOps || []).filter((op) => op && op.colName === colName && op.id === id);
+                                        const hasBlockingOp = docPending.some((op) => op.type === 'delete' || (op.type === 'set' && !op.merge));
+                                        if (hasBlockingOp) return;
                                         const colObj = ensureCol(colName);
                                         if (snap && snap.exists) {
-                                            colObj[id] = snap.data();
+                                            let merged = snap.data();
+                                            docPending.forEach((op) => {
+                                                if (op.data && typeof op.data === 'object') {
+                                                    merged = applyChangesToLocal(merged, op.data, true);
+                                                }
+                                            });
+                                            colObj[id] = merged;
                                             persistStore(false, colName);
                                             emitLocal();
-                                        } else if (snap && !snap.exists && !snap.metadata?.fromCache) {
+                                        } else if (snap && !snap.exists && !snap.metadata?.fromCache && docPending.length === 0) {
                                             delete colObj[id];
                                             persistStore(true, colName);
                                             emitLocal();
                                         }
                                     },
-                                    () => {}
+                                    () => {
+                                        // If listener failed before Firebase Auth restored the real user, re-attach once signed in
+                                        if (disposed || authRetryUnsub || !(window.firebase && firebase.auth)) return;
+                                        try {
+                                            authRetryUnsub = firebase.auth().onAuthStateChanged((u) => {
+                                                if (disposed || !u || u.isAnonymous) return;
+                                                try { authRetryUnsub && authRetryUnsub(); } catch (e) {}
+                                                authRetryUnsub = null;
+                                                attachDocListener();
+                                            });
+                                        } catch (e) {}
+                                    }
                                 );
                             } catch (e) {}
-                        }
+                        };
+                        attachDocListener();
 
                         return () => {
+                            disposed = true;
                             colListeners[colName] = (colListeners[colName] || []).filter(fn => fn !== emitLocal);
                             if (rawUnsub) {
                                 try { rawUnsub(); } catch (e) {}
+                            }
+                            if (authRetryUnsub) {
+                                try { authRetryUnsub(); } catch (e) {}
                             }
                         };
                     }
@@ -5380,6 +5427,7 @@
                 subscriptionWhatsapp: ''
             });
             const [adminProfile, setAdminProfile] = useState({ isPro: false });
+            const [adminProfileLoaded, setAdminProfileLoaded] = useState(false);
             const [upgradeModal, setUpgradeModal] = useState({ open: false, title: '', reason: '', billingCycle: 'monthly' });
 
             const isMonetizationActive = Boolean(
@@ -5506,6 +5554,10 @@
                         return;
                     }
                 }
+                if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                    addToast(lang === 'ar' ? '⚠️ يجب توفر اتصال بالإنترنت لتوثيق الحساب وحفظه في السحابة.' : '⚠️ Internet connection is required to verify your account.');
+                    return;
+                }
                 setContractorVerifyForm(prev => ({ ...prev, saving: true }));
                 try {
                     const dupSnap = await db.collection('admins').where('phone', '==', phoneCheck.clean).get();
@@ -5515,8 +5567,14 @@
                         addToast(lang === 'ar' ? '⛔ رقم الهاتف هذا مسجل مسبقاً لحساب مقاول آخر!' : '⛔ Phone already registered to another contractor');
                         return;
                     }
-                    const migratedAccount = Boolean(FreeAuth && FreeAuth.currentUid() && adminProfile && adminProfile.authEmail);
-                    if (migratedAccount && pwdVal) {
+                    const signedInUid = FreeAuth ? FreeAuth.currentUid() : null;
+                    const authUserEmail = (window.firebase && firebase.auth && firebase.auth().currentUser && !firebase.auth().currentUser.isAnonymous)
+                        ? (firebase.auth().currentUser.email || '')
+                        : '';
+                    const resolvedAuthEmail = (adminProfile && adminProfile.authEmail) || authUserEmail;
+                    // Never write legacy passwordHash/password fields when signed in with Firebase Auth or on a migrated profile
+                    const migratedAccount = Boolean(signedInUid || (adminProfile && (adminProfile.ownerUid || adminProfile.authEmail)));
+                    if (migratedAccount && pwdVal && FreeAuth) {
                         // v1.0.49: the password lives in Firebase Authentication, not in the document
                         const pr = await FreeAuth.changeOwnPassword(pwdVal);
                         if (!pr.ok) {
@@ -5536,21 +5594,35 @@
                         verifiedAt: new Date().toISOString(),
                         ...credUpdates
                     };
+                    // Await the real Firestore server write first so we NEVER report success if the cloud rejected it
+                    if (window.firebase && typeof firebase.firestore === 'function') {
+                        const rawUpdates = { ...updates };
+                        Object.keys(rawUpdates).forEach(k => {
+                            const v = rawUpdates[k];
+                            if (v && typeof v === 'object' && v.__smartOp === 'DELETE_FIELD' && v._raw !== undefined) {
+                                rawUpdates[k] = v._raw;
+                            }
+                        });
+                        await firebase.firestore().collection('admins').doc(adminId).set(rawUpdates, { merge: true });
+                    }
                     await db.collection('admins').doc(adminId).set(updates, { merge: true });
-                    if (migratedAccount) {
+                    if (migratedAccount && FreeAuth && resolvedAuthEmail) {
                         // keep the phone login index in step with the profile
                         const oldPhone = normalizeIraqiPhone((adminProfile && adminProfile.phone) || '');
-                        await FreeAuth.writeIndexes('admin', adminId, { ...adminProfile, ...updates }, adminProfile.authEmail);
+                        await FreeAuth.writeIndexes('admin', adminId, { ...adminProfile, ...updates }, resolvedAuthEmail);
                         if (oldPhone && oldPhone !== phoneCheck.clean && /^07\d{9}$/.test(oldPhone)) {
                             try { await firebase.firestore().collection('login_index').doc(FreeAuth.indexKey('c_phone', oldPhone)).delete(); } catch (e2) {}
                         }
                     }
                     setAdminProfile(prev => ({ ...(prev || {}), ...updates }));
+                    setAdminProfileLoaded(true);
                     setContractorVerifyForm(prev => ({ ...prev, saving: false, password: '' }));
                     addToast(lang === 'ar' ? '✓ تم توثيق حساب المقاول وحفظ رقم الهاتف بنجاح!' : '✓ Contractor Account Verified!');
                 } catch (err) {
                     setContractorVerifyForm(prev => ({ ...prev, saving: false }));
-                    addToast(err.message || 'Error');
+                    addToast(lang === 'ar'
+                        ? '⚠️ تعذّر حفظ التوثيق على الخادم حالياً. تأكد من الإنترنت أو سجّل خروج ثم دخول وحاول مجدداً.'
+                        : '⚠️ Could not save verification to server. Please check connection and try again.');
                 }
             };
 
@@ -5712,7 +5784,11 @@
                     db.collection('admins').doc(adminId).onSnapshot(docSnap => {
                         if (docSnap.exists) {
                             const pData = docSnap.data() || {};
-                            setAdminProfile({ id: docSnap.id, ...pData });
+                            setAdminProfile(prev => ({ ...(prev || {}), id: docSnap.id, ...pData }));
+                            // Only consider the profile loaded when real profile fields exist (not a bare boundAuthUid skeleton)
+                            if (pData.phone || pData.ownerUid || pData.authEmail || pData.createdAt || pData.fullName || pData.isPro !== undefined || pData.verifiedAt) {
+                                setAdminProfileLoaded(true);
+                            }
                             if (Array.isArray(pData.favoriteStoreIds)) {
                                 setFavoriteStoreIds(pData.favoriteStoreIds);
                                 try { localStorage.setItem(`alosta_fav_stores_${adminId}`, JSON.stringify(pData.favoriteStoreIds)); } catch (e) {}
@@ -5727,8 +5803,51 @@
                         }
                     }),
                 ];
+                // Authoritative server profile hydration on mount/auth-ready (prevents stale cache or startup race from hiding phone/PRO)
+                let profileFetchCancelled = false;
+                let profileAuthUnsub = null;
+                const hydrateAdminProfileFromServer = async () => {
+                    if (profileFetchCancelled || !(window.firebase && typeof firebase.firestore === 'function')) return;
+                    try {
+                        const srvSnap = await firebase.firestore().collection('admins').doc(adminId).get({ source: 'server' });
+                        if (profileFetchCancelled) return;
+                        if (srvSnap && srvSnap.exists) {
+                            const sData = srvSnap.data() || {};
+                            setAdminProfile({ id: srvSnap.id, ...sData });
+                            setAdminProfileLoaded(true);
+                        } else {
+                            setAdminProfileLoaded(true);
+                        }
+                    } catch (e) {
+                        // Offline or transient error: fall back to cached profile after check
+                        if (!profileFetchCancelled && typeof navigator !== 'undefined' && navigator.onLine === false) {
+                            setAdminProfileLoaded(true);
+                        }
+                    }
+                };
+                if (window.firebase && firebase.auth) {
+                    const curU = firebase.auth().currentUser;
+                    if (curU && !curU.isAnonymous) {
+                        hydrateAdminProfileFromServer();
+                    } else {
+                        try {
+                            profileAuthUnsub = firebase.auth().onAuthStateChanged((u) => {
+                                if (!u || u.isAnonymous) return;
+                                try { profileAuthUnsub && profileAuthUnsub(); } catch (e) {}
+                                profileAuthUnsub = null;
+                                hydrateAdminProfileFromServer();
+                            });
+                        } catch (e) {
+                            hydrateAdminProfileFromServer();
+                        }
+                    }
+                } else {
+                    hydrateAdminProfileFromServer();
+                }
                 return () => {
+                    profileFetchCancelled = true;
                     clearTimeout(syncTimer);
+                    try { profileAuthUnsub && profileAuthUnsub(); } catch (e) {}
                     unsubs.forEach(u => u && u());
                 };
             }, [adminId, dbQueryLimit, ledgerArchiveLoaded]);
@@ -8354,7 +8473,7 @@
                             </div>
                         )}
 
-                        {adminProfile && !isContractorPhoneVerified && !selectedProject && (
+                        {adminProfileLoaded && adminProfile && !isContractorPhoneVerified && !selectedProject && (
                             <form
                                 onSubmit={handleVerifyContractorAccount}
                                 className="no-print bg-gradient-to-br from-indigo-950 via-slate-900 to-violet-950 text-white p-4 rounded-3xl shadow-xl border-2 border-amber-400/70 space-y-3 animate-enter"
