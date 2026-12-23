@@ -597,6 +597,22 @@ class AndroidAppBridge(
     }
 
     @JavascriptInterface
+    fun hasGoogleSignInConfig(): Boolean =
+        isTrustedCallerOrigin() && AlOstaGoogleAuthHelper.hasConfig(context)
+
+    @JavascriptInterface
+    fun startGoogleSignIn(requestId: String?) {
+        if (!isTrustedCallerOrigin()) return
+        AlOstaGoogleAuthHelper.startSignIn(context, webViewProvider, requestId ?: "default")
+    }
+
+    @JavascriptInterface
+    fun clearGoogleCredentialState() {
+        if (!isTrustedCallerOrigin()) return
+        AlOstaGoogleAuthHelper.clearCredentialState(context)
+    }
+
+    @JavascriptInterface
     fun markNotificationSeen(dedupeKey: String?) {
         if (isTrustedCallerOrigin()) AlOstaBackgroundNotifier.markNotificationSeen(context, dedupeKey)
     }

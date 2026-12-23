@@ -1252,6 +1252,205 @@
         const FreeAuth = window.AlOstaFreeAuth || null;
         if (FreeAuth) FreeAuth.configure({ sha256Hex: AlOstaCrypto.sha256Hex, firebaseConfig });
 
+        // Native Android (Credential Manager) + Web/iOS (Firebase Popup/Redirect) Google Sign-In & Account Linking
+        const AlOstaGoogleAuth = (() => {
+            const pendingRequests = new Map();
+            if (typeof window !== 'undefined') {
+                window.__ALOSTA_ON_GOOGLE_CREDENTIAL = (payload) => {
+                    try {
+                        const reqId = (payload && payload.requestId) || 'default';
+                        const handler = pendingRequests.get(reqId);
+                        if (!handler) return;
+                        pendingRequests.delete(reqId);
+                        clearTimeout(handler.timer);
+                        if (payload && payload.ok && payload.idToken) {
+                            handler.resolve(payload);
+                        } else {
+                            const err = new Error(String((payload && payload.errorCode) || 'GOOGLE_AUTH_FAILED'));
+                            err.code = String((payload && payload.errorCode) || 'GOOGLE_AUTH_FAILED');
+                            handler.reject(err);
+                        }
+                    } catch (e) {}
+                };
+            }
+
+            const hasNativeBridge = () => Boolean(window.AndroidApp && typeof window.AndroidApp.startGoogleSignIn === 'function');
+            const isNativeConfigured = () => {
+                if (!hasNativeBridge()) return true;
+                try {
+                    if (typeof window.AndroidApp.hasGoogleSignInConfig === 'function') {
+                        return Boolean(window.AndroidApp.hasGoogleSignInConfig());
+                    }
+                } catch (e) {}
+                return true;
+            };
+
+            const requestNativeCredential = () => new Promise((resolve, reject) => {
+                if (!hasNativeBridge()) {
+                    const err = new Error('NO_NATIVE_BRIDGE');
+                    err.code = 'NO_NATIVE_BRIDGE';
+                    reject(err);
+                    return;
+                }
+                const reqId = `g_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+                const timer = setTimeout(() => {
+                    pendingRequests.delete(reqId);
+                    const err = new Error('TIMEOUT');
+                    err.code = 'TIMEOUT';
+                    reject(err);
+                }, 60000);
+                pendingRequests.set(reqId, { resolve, reject, timer });
+                try {
+                    window.AndroidApp.startGoogleSignIn(reqId);
+                } catch (e) {
+                    clearTimeout(timer);
+                    pendingRequests.delete(reqId);
+                    reject(e);
+                }
+            });
+
+            const buildProvider = () => {
+                const provider = new firebase.auth.GoogleAuthProvider();
+                provider.setCustomParameters({ prompt: 'select_account' });
+                return provider;
+            };
+
+            const signIn = async (selectedRole = 'admin') => {
+                if (!(window.firebase && firebase.auth)) {
+                    const err = new Error('AUTH_UNAVAILABLE');
+                    err.code = 'AUTH_UNAVAILABLE';
+                    throw err;
+                }
+                if (hasNativeBridge()) {
+                    const nativeCred = await requestNativeCredential();
+                    const credential = firebase.auth.GoogleAuthProvider.credential(nativeCred.idToken);
+                    const userCred = await firebase.auth().signInWithCredential(credential);
+                    return {
+                        redirecting: false,
+                        user: userCred.user,
+                        email: (userCred.user && userCred.user.email) || nativeCred.email || '',
+                        displayName: (userCred.user && userCred.user.displayName) || nativeCred.displayName || ''
+                    };
+                }
+                const provider = buildProvider();
+                try {
+                    const userCred = await firebase.auth().signInWithPopup(provider);
+                    return {
+                        redirecting: false,
+                        user: userCred.user,
+                        email: (userCred.user && userCred.user.email) || '',
+                        displayName: (userCred.user && userCred.user.displayName) || ''
+                    };
+                } catch (err) {
+                    if (String(err && err.code) === 'auth/popup-blocked') {
+                        try { sessionStorage.setItem('alosta_google_redirect_role', selectedRole || 'admin'); } catch (e) {}
+                        await firebase.auth().signInWithRedirect(provider);
+                        return { redirecting: true, user: null, email: '', displayName: '' };
+                    }
+                    throw err;
+                }
+            };
+
+            const linkCurrentUser = async () => {
+                if (!(window.firebase && firebase.auth)) {
+                    const err = new Error('AUTH_UNAVAILABLE');
+                    err.code = 'AUTH_UNAVAILABLE';
+                    throw err;
+                }
+                const user = firebase.auth().currentUser;
+                if (!user || user.isAnonymous) {
+                    const err = new Error('RELOGIN_REQUIRED');
+                    err.code = 'auth/requires-recent-login';
+                    throw err;
+                }
+                const alreadyGoogle = (user.providerData || []).some(p => p && p.providerId === 'google.com');
+                if (alreadyGoogle) {
+                    return { user, email: (user.providerData.find(p => p && p.providerId === 'google.com') || {}).email || user.email || '', alreadyLinked: true };
+                }
+                if (hasNativeBridge()) {
+                    const nativeCred = await requestNativeCredential();
+                    const credential = firebase.auth.GoogleAuthProvider.credential(nativeCred.idToken);
+                    const res = await user.linkWithCredential(credential);
+                    return { user: res.user, email: nativeCred.email || (res.user && res.user.email) || '', alreadyLinked: false };
+                }
+                const res = await user.linkWithPopup(buildProvider());
+                const gInfo = ((res.user && res.user.providerData) || []).find(p => p && p.providerId === 'google.com');
+                return { user: res.user, email: (gInfo && gInfo.email) || (res.user && res.user.email) || '', alreadyLinked: false };
+            };
+
+            const formatError = (err, lang = 'ar') => {
+                const code = String((err && err.code) || (err && err.message) || '');
+                if (code === 'CANCELLED' || code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') return '';
+                if (code === 'MISSING_WEB_CLIENT_ID') {
+                    return lang === 'ar'
+                        ? '⚠️ يرجى إضافة GOOGLE_WEB_CLIENT_ID في إعدادات الأسرار (أو ملف google-services.json) لتفعيل دخول Google في نسخة الأندرويد.'
+                        : '⚠️ Configure GOOGLE_WEB_CLIENT_ID (or google-services.json) to enable Google Sign-In on Android.';
+                }
+                if (code === 'NO_CREDENTIAL') {
+                    return lang === 'ar'
+                        ? '⚠️ لا يوجد حساب Google مسجّل على هذا الجهاز. أضف حساب Google من إعدادات الهاتف أولاً.'
+                        : '⚠️ No Google account found on this device.';
+                }
+                if (code === 'auth/operation-not-allowed') {
+                    return lang === 'ar'
+                        ? '⚠️ يرجى تفعيل مزوّد Google داخل Firebase Console (Authentication → Sign-in method).'
+                        : '⚠️ Please enable Google provider in Firebase Console.';
+                }
+                if (code === 'auth/unauthorized-domain') {
+                    return lang === 'ar'
+                        ? '⚠️ هذا النطاق غير مضاف في Authorized Domains داخل Firebase Console.'
+                        : '⚠️ This domain is not authorized in Firebase Console.';
+                }
+                if (code === 'auth/credential-already-in-use' || code === 'auth/email-already-in-use') {
+                    return lang === 'ar'
+                        ? '⛔ حساب Google هذا مربوط مسبقاً بحساب آخر داخل التطبيق.'
+                        : '⛔ This Google account is already linked to another account.';
+                }
+                if (code === 'auth/requires-recent-login') {
+                    return lang === 'ar'
+                        ? '⚠️ لأمان حسابك: سجّل خروج ثم دخول مرة أخرى، وبعدها اضغط ربط حساب Google.'
+                        : '⚠️ Please log out and back in before linking Google.';
+                }
+                if (code === 'auth/network-request-failed' || code === 'TIMEOUT') {
+                    return lang === 'ar'
+                        ? '⚠️ تعذّر الاتصال بالإنترنت. تحقق من الشبكة وحاول مرة أخرى.'
+                        : '⚠️ Network error. Check your connection and try again.';
+                }
+                return lang === 'ar'
+                    ? 'تعذّر إتمام تسجيل الدخول بحساب Google حالياً. حاول مرة أخرى.'
+                    : 'Could not complete Google Sign-In. Please try again.';
+            };
+
+            const clearNativeState = () => {
+                try {
+                    if (window.AndroidApp && typeof window.AndroidApp.clearGoogleCredentialState === 'function') {
+                        window.AndroidApp.clearGoogleCredentialState();
+                    }
+                } catch (e) {}
+            };
+
+            const getCurrentGoogleEmail = () => {
+                try {
+                    const u = window.firebase && firebase.auth ? firebase.auth().currentUser : null;
+                    if (!u || u.isAnonymous) return '';
+                    const g = (u.providerData || []).find(p => p && p.providerId === 'google.com');
+                    return g && g.email ? String(g.email) : '';
+                } catch (e) {
+                    return '';
+                }
+            };
+
+            return Object.freeze({
+                hasNativeBridge,
+                isNativeConfigured,
+                signIn,
+                linkCurrentUser,
+                formatError,
+                clearNativeState,
+                getCurrentGoogleEmail
+            });
+        })();
+
         // v1.0.47 — Server-side authentication bridge (Cloud Functions + Firebase custom tokens).
         // Enabled from Firestore settings/app_config: serverAuthEnabled=true (stage A, falls back to legacy
         // if the function is unreachable) and serverAuthRequired=true (stage B, no legacy fallback).
@@ -4770,13 +4969,49 @@
             </div>
         );
 
-        const ThemeLangToggle = ({ onLogout }) => {
+        const ThemeLangToggle = ({ onLogout, linkMeta = null, onLinkToast = null }) => {
             const { lang, setLang, theme, setTheme } = useContext(AppContext);
             const [sunlight, setSunlight] = useState(() => localStorage.getItem('app_sunlight_mode') === '1');
             const [openSettings, setOpenSettings] = useState(false);
+            const [linkingGoogle, setLinkingGoogle] = useState(false);
             const [updateStatus, setUpdateStatus] = useState(() => (
                 window.__ALOSTA_UPDATE_STATUS || { available: false, serverVer: APP_VERSION, currentVer: APP_VERSION }
             ));
+            const linkedGoogleEmail = (linkMeta && linkMeta.profile && linkMeta.profile.googleEmail) ||
+                (openSettings && AlOstaGoogleAuth ? AlOstaGoogleAuth.getCurrentGoogleEmail() : '');
+
+            const handleLinkGoogleAccount = async () => {
+                if (!linkMeta || !linkMeta.accountId || linkingGoogle || !AlOstaGoogleAuth) return;
+                haptic();
+                setLinkingGoogle(true);
+                try {
+                    const res = await AlOstaGoogleAuth.linkCurrentUser();
+                    const gEmail = String(res.email || '').trim();
+                    const col = linkMeta.role === 'admin' ? 'admins' : 'workers';
+                    const patch = linkMeta.role === 'admin'
+                        ? { googleEmail: gEmail, googleLinkedAt: new Date().toISOString(), isVerifiedIdentity: true }
+                        : { googleEmail: gEmail, googleLinkedAt: new Date().toISOString() };
+                    if (window.firebase && typeof firebase.firestore === 'function') {
+                        await firebase.firestore().collection(col).doc(String(linkMeta.accountId)).set(patch, { merge: true });
+                    }
+                    if (res.user && FreeAuth) {
+                        await FreeAuth.ensureLink(linkMeta.role, linkMeta.accountId);
+                    }
+                    if (typeof linkMeta.onUpdated === 'function') {
+                        linkMeta.onUpdated(patch);
+                    }
+                    if (typeof onLinkToast === 'function') {
+                        onLinkToast(res.alreadyLinked
+                            ? (lang === 'ar' ? `✓ حسابك مربوط بالفعل بحساب Google (${gEmail})` : `✓ Already linked to Google (${gEmail})`)
+                            : (lang === 'ar' ? `✓ تم ربط حسابك بحساب Google بنجاح (${gEmail})` : `✓ Linked to Google (${gEmail})`));
+                    }
+                } catch (err) {
+                    const msg = AlOstaGoogleAuth.formatError(err, lang);
+                    if (msg && typeof onLinkToast === 'function') onLinkToast(msg);
+                } finally {
+                    setLinkingGoogle(false);
+                }
+            };
 
             useEffect(() => {
                 if (sunlight) document.documentElement.classList.add('sunlight-mode');
@@ -4916,6 +5151,50 @@
                                         {lang === 'ar' ? 'العربية' : 'English'}
                                     </span>
                                 </button>
+
+                                {/* 3b. Google Account Linking (One-time link to keep all projects/PRO & cross-device login) */}
+                                {linkMeta && linkMeta.accountId && (
+                                    <button
+                                        type="button"
+                                        disabled={linkingGoogle || Boolean(linkedGoogleEmail)}
+                                        onClick={handleLinkGoogleAccount}
+                                        className={`w-full p-3.5 rounded-2xl border flex items-center justify-between transition-all active:scale-95 ${
+                                            linkedGoogleEmail
+                                                ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800/70 text-emerald-800 dark:text-emerald-300'
+                                                : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                                        }`}
+                                    >
+                                        <div className="flex items-center gap-2.5 min-w-0">
+                                            <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${linkedGoogleEmail ? 'bg-emerald-100 dark:bg-emerald-900/60' : 'bg-slate-100 dark:bg-slate-800'}`}>
+                                                <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+                                                    <path fill="#4285F4" d="M23.49 12.27c0-.85-.08-1.68-.22-2.48H12v4.69h6.44a5.5 5.5 0 0 1-2.39 3.61v3h3.87c2.26-2.08 3.57-5.15 3.57-8.82z"/>
+                                                    <path fill="#34A853" d="M12 24c3.24 0 5.95-1.07 7.93-2.91l-3.87-3c-1.07.72-2.45 1.15-4.06 1.15-3.12 0-5.77-2.11-6.72-4.95H1.28v3.11A12 12 0 0 0 12 24z"/>
+                                                    <path fill="#FBBC05" d="M5.28 14.29a7.2 7.2 0 0 1 0-4.58V6.6H1.28a12 12 0 0 0 0 10.8l4-3.11z"/>
+                                                    <path fill="#EA4335" d="M12 4.76c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.28 6.6l4 3.11c.95-2.84 3.6-4.95 6.72-4.95z"/>
+                                                </svg>
+                                            </div>
+                                            <div className="text-right min-w-0">
+                                                <span className="font-black text-xs block truncate">
+                                                    {linkedGoogleEmail
+                                                        ? (lang === 'ar' ? 'حساب Google مربوط ✓' : 'Google Linked ✓')
+                                                        : (linkingGoogle
+                                                            ? (lang === 'ar' ? 'جاري الربط...' : 'Linking...')
+                                                            : (lang === 'ar' ? 'ربط حساب Google' : 'Link Google Account'))}
+                                                </span>
+                                                <span className="text-[10px] font-bold text-slate-400 block truncate dir-ltr text-right">
+                                                    {linkedGoogleEmail
+                                                        ? linkedGoogleEmail
+                                                        : (lang === 'ar' ? 'للدخول بضغطة واحدة وحماية الحساب' : 'One-tap cross-device login')}
+                                                </span>
+                                            </div>
+                                        </div>
+                                        {!linkedGoogleEmail && (
+                                            <span className="px-2 py-1 rounded-lg text-[10px] font-black bg-indigo-50 dark:bg-indigo-950/70 text-indigo-600 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 shrink-0">
+                                                {lang === 'ar' ? 'ربط' : 'Link'}
+                                            </span>
+                                        )}
+                                    </button>
+                                )}
 
                                 {/* 4. Logout Button (When logged in) */}
                                 {onLogout && (
@@ -8363,7 +8642,16 @@
                                     </span>
                                 )}
                             </button>
-                            <ThemeLangToggle onLogout={onLogout} />
+                            <ThemeLangToggle
+                                onLogout={onLogout}
+                                linkMeta={{
+                                    role: 'admin',
+                                    accountId: adminId,
+                                    profile: adminProfile,
+                                    onUpdated: (patch) => setAdminProfile(prev => ({ ...(prev || {}), ...patch }))
+                                }}
+                                onLinkToast={addToast}
+                            />
                         </div>
                     </header>
 
@@ -15087,7 +15375,16 @@
                             >
                                 <Icon name="edit-3" size={17} />
                             </button>
-                            <ThemeLangToggle onLogout={onLogout} />
+                            <ThemeLangToggle
+                                onLogout={onLogout}
+                                linkMeta={{
+                                    role: 'worker',
+                                    accountId: lW.id,
+                                    profile: lW,
+                                    onUpdated: (patch) => setLW(prev => ({ ...(prev || {}), ...patch }))
+                                }}
+                                onLinkToast={addToast}
+                            />
                         </div>
                     </header>
 
@@ -15688,6 +15985,8 @@
             const [type, setType] = useState(() => localStorage.getItem('alosta_last_role') || 'admin');
             const [mode, setMode] = useState('login');
             const [pendingCodeWorker, setPendingCodeWorker] = useState(null);
+            const [pendingGoogleUser, setPendingGoogleUser] = useState(null);
+            const [googleLoading, setGoogleLoading] = useState(false);
             const [d, setD] = useState(() => ({
                 u: localStorage.getItem('alosta_last_u') || '',
                 p: '',
@@ -15724,11 +16023,269 @@
             useEffect(() => {
                 if (mode === 'login') return;
                 return AlOstaBackStack.register('auth_submode', 85, () => {
+                    if (mode === 'google_onboard') {
+                        setPendingGoogleUser(null);
+                        try { firebase.auth().signOut(); } catch (e) {}
+                        if (AlOstaGoogleAuth) AlOstaGoogleAuth.clearNativeState();
+                    }
                     setPendingCodeWorker(null);
                     setMode('login');
                     return true;
                 });
             }, [mode]);
+
+            const resolveSignedInGoogleUser = async (gUser, fallbackEmail = '', fallbackName = '', preferredRole = 'admin') => {
+                if (!gUser || !gUser.uid || !(window.firebase && typeof firebase.firestore === 'function')) return;
+                const rawFs = firebase.firestore();
+                // 1) Fast path: existing auth_links/{uid}
+                try {
+                    let linkSnap = null;
+                    try { linkSnap = await rawFs.collection('auth_links').doc(gUser.uid).get({ source: 'server' }); }
+                    catch (e) { linkSnap = await rawFs.collection('auth_links').doc(gUser.uid).get(); }
+                    if (linkSnap && linkSnap.exists) {
+                        const ld = linkSnap.data() || {};
+                        if (ld.role === 'admin' && ld.accountId) {
+                            localStorage.setItem('alosta_last_role', 'admin');
+                            localStorage.setItem('alosta_last_u', String(ld.accountId));
+                            setFailCount(0);
+                            onLogin('admin', String(ld.accountId));
+                            return;
+                        }
+                        if (ld.role === 'worker' && ld.accountId) {
+                            const wSnap = await rawFs.collection('workers').doc(String(ld.accountId)).get();
+                            if (wSnap && wSnap.exists) {
+                                localStorage.setItem('alosta_last_role', 'worker');
+                                setFailCount(0);
+                                onLogin('worker', { id: wSnap.id, ...wSnap.data() });
+                                return;
+                            }
+                        }
+                    }
+                } catch (e) {}
+
+                // 2) Self-healing lookup by ownerUid if auth_links wasn't written yet
+                try {
+                    const aOwned = await rawFs.collection('admins').where('ownerUid', '==', gUser.uid).limit(1).get();
+                    if (aOwned && !aOwned.empty) {
+                        const aid = aOwned.docs[0].id;
+                        if (FreeAuth) await FreeAuth.ensureLink('admin', aid);
+                        localStorage.setItem('alosta_last_role', 'admin');
+                        localStorage.setItem('alosta_last_u', aid);
+                        setFailCount(0);
+                        onLogin('admin', aid);
+                        return;
+                    }
+                } catch (e) {}
+                try {
+                    const wOwned = await rawFs.collection('workers').where('ownerUid', '==', gUser.uid).limit(1).get();
+                    if (wOwned && !wOwned.empty) {
+                        const wDoc = wOwned.docs[0];
+                        if (FreeAuth) await FreeAuth.ensureLink('worker', wDoc.id);
+                        localStorage.setItem('alosta_last_role', 'worker');
+                        setFailCount(0);
+                        onLogin('worker', { id: wDoc.id, ...wDoc.data() });
+                        return;
+                    }
+                } catch (e) {}
+
+                // 3) Brand-new Google user: one-time name + Iraqi phone verification
+                const email = String(gUser.email || fallbackEmail || '').trim();
+                const displayName = String(gUser.displayName || fallbackName || '').trim();
+                setType(preferredRole === 'worker' ? 'worker' : 'admin');
+                setPendingGoogleUser({ uid: gUser.uid, email, displayName });
+                setD(prev => ({
+                    ...prev,
+                    u: prev.u && !/^\d+$/.test(prev.u.trim()) ? prev.u : displayName,
+                    name: prev.name || displayName,
+                    p: ''
+                }));
+                setMode('google_onboard');
+                toast(lang === 'ar'
+                    ? '✓ تم التحقق من حساب Google! أكمل اسمك الحقيقي ورقم هاتفك لمرة واحدة فقط.'
+                    : '✓ Google verified! Confirm your name and phone once.');
+            };
+
+            const handleGoogleSignInClick = async () => {
+                if (googleLoading || l || !AlOstaGoogleAuth) return;
+                haptic();
+                setGoogleLoading(true);
+                try {
+                    const res = await AlOstaGoogleAuth.signIn(type);
+                    if (res.redirecting) return;
+                    await resolveSignedInGoogleUser(res.user, res.email, res.displayName, type);
+                } catch (err) {
+                    const msg = AlOstaGoogleAuth.formatError(err, lang);
+                    if (msg) toast(msg);
+                } finally {
+                    setGoogleLoading(false);
+                }
+            };
+
+            const handleCompleteGoogleOnboard = async (e) => {
+                e.preventDefault();
+                if (!pendingGoogleUser || googleLoading) return;
+                if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                    toast(lang === 'ar' ? '⚠️ يجب توفر اتصال بالإنترنت لتوثيق الحساب.' : '⚠️ Internet connection required.');
+                    return;
+                }
+                const rawFs = window.firebase && typeof firebase.firestore === 'function' ? firebase.firestore() : null;
+                if (!rawFs) return;
+                const phoneCheck = validateRealIraqiPhone(d.phone);
+                if (!phoneCheck.valid) {
+                    toast(lang === 'ar' ? phoneCheck.errorAr : phoneCheck.errorEn);
+                    return;
+                }
+                setGoogleLoading(true);
+                try {
+                    if (type === 'admin') {
+                        const nameCheck = validateRealPersonName(d.u);
+                        if (!nameCheck.valid) {
+                            toast(lang === 'ar' ? nameCheck.errorAr : nameCheck.errorEn);
+                            setGoogleLoading(false);
+                            return;
+                        }
+                        const username = nameCheck.clean;
+                        const phoneTaken = FreeAuth ? await FreeAuth.isPhoneTaken('admin', phoneCheck.clean) : false;
+                        if (phoneTaken) {
+                            toast(lang === 'ar'
+                                ? '⛔ رقم الهاتف مسجل مسبقاً! إذا كان حسابك القديم، سجّل الدخول بالهاتف وكلمة المرور ثم اضغط «ربط حساب Google» من الإعدادات.'
+                                : '⛔ Phone already registered. Sign in with phone/password and link Google from Settings.');
+                            setGoogleLoading(false);
+                            return;
+                        }
+                        const existingNameDoc = await rawFs.collection('admins').doc(username).get();
+                        if (existingNameDoc.exists && existingNameDoc.data().ownerUid !== pendingGoogleUser.uid) {
+                            toast(lang === 'ar'
+                                ? '⛔ اسم المقاول مستخدم مسبقاً. أضف الاسم الثلاثي أو اربط حسابك القديم من الإعدادات.'
+                                : '⛔ Name already exists. Use your full name or link your existing account.');
+                            setGoogleLoading(false);
+                            return;
+                        }
+                        const dupPhone = await rawFs.collection('admins').where('phone', '==', phoneCheck.clean).limit(1).get();
+                        if (dupPhone && !dupPhone.empty && dupPhone.docs[0].id !== username) {
+                            toast(lang === 'ar'
+                                ? '⛔ رقم الهاتف مسجل لحساب مقاول آخر. اربط حسابك القديم من الإعدادات.'
+                                : '⛔ Phone already registered to another contractor.');
+                            setGoogleLoading(false);
+                            return;
+                        }
+                        const nowIso = new Date().toISOString();
+                        const newAdminDoc = {
+                            fullName: username,
+                            phone: phoneCheck.clean,
+                            phoneCarrier: phoneCheck.carrierAr,
+                            isVerifiedIdentity: true,
+                            humanVerified: true,
+                            verifiedAt: nowIso,
+                            ownerUid: pendingGoogleUser.uid,
+                            authEmail: pendingGoogleUser.email,
+                            googleEmail: pendingGoogleUser.email,
+                            googleLinkedAt: nowIso,
+                            securityVersion: 4,
+                            createdAt: nowIso
+                        };
+                        await rawFs.collection('admins').doc(username).set(newAdminDoc, { merge: true });
+                        if (FreeAuth) {
+                            await FreeAuth.ensureLink('admin', username);
+                            await FreeAuth.writeIndexes('admin', username, newAdminDoc, pendingGoogleUser.email);
+                        }
+                        localStorage.setItem('alosta_last_role', 'admin');
+                        localStorage.setItem('alosta_last_u', username);
+                        localStorage.setItem('alosta_last_phone', phoneCheck.clean);
+                        setPendingGoogleUser(null);
+                        setFailCount(0);
+                        toast(lang === 'ar' ? '✓ تم توثيق حساب المقاول وربطه بحساب Google بنجاح!' : '✓ Contractor account verified with Google!');
+                        onLogin('admin', username);
+                    } else {
+                        const nameCheck = validateRealPersonName(d.name);
+                        if (!nameCheck.valid) {
+                            toast(lang === 'ar' ? nameCheck.errorAr : nameCheck.errorEn);
+                            setGoogleLoading(false);
+                            return;
+                        }
+                        if (!d.spec || !d.gov) {
+                            toast(lang === 'ar' ? 'يرجى اختيار المهنة والمحافظة' : 'Please select specialty and governorate');
+                            setGoogleLoading(false);
+                            return;
+                        }
+                        const phoneTaken = FreeAuth ? await FreeAuth.isPhoneTaken('worker', phoneCheck.clean) : false;
+                        if (phoneTaken) {
+                            toast(lang === 'ar'
+                                ? '⛔ رقم الهاتف مسجل مسبقاً! سجّل الدخول بالهاتف وكلمة المرور ثم اضغط «ربط حساب Google» من الإعدادات.'
+                                : '⛔ Phone already registered. Sign in normally and link Google from Settings.');
+                            setGoogleLoading(false);
+                            return;
+                        }
+                        const dupPhone = await rawFs.collection('workers').where('phone', '==', phoneCheck.clean).limit(1).get();
+                        if (dupPhone && !dupPhone.empty) {
+                            toast(lang === 'ar'
+                                ? '⛔ رقم الهاتف مسجل لحساب عامل آخر. اربط حسابك القديم من الإعدادات.'
+                                : '⛔ Phone already registered to another worker.');
+                            setGoogleLoading(false);
+                            return;
+                        }
+                        const cleanWage = Math.max(0, parseMoney(normalizeDigits(d.wage)) || 0);
+                        const nowIso = new Date().toISOString();
+                        const newWorkerRef = rawFs.collection('workers').doc();
+                        const newWorkerDoc = {
+                            name: nameCheck.clean,
+                            specialty: d.spec,
+                            gov: d.gov,
+                            phone: phoneCheck.clean,
+                            phoneCarrier: phoneCheck.carrierAr,
+                            wage: cleanWage,
+                            marketWage: cleanWage,
+                            adminId: '',
+                            isAvailable: true,
+                            isRegistered: true,
+                            profileCompleted: true,
+                            isVerifiedIdentity: true,
+                            humanVerified: true,
+                            verifiedAt: nowIso,
+                            ratingScore: 0,
+                            ratingCount: 0,
+                            ownerUid: pendingGoogleUser.uid,
+                            authEmail: pendingGoogleUser.email,
+                            googleEmail: pendingGoogleUser.email,
+                            googleLinkedAt: nowIso,
+                            securityVersion: 4,
+                            createdAt: nowIso
+                        };
+                        await newWorkerRef.set(newWorkerDoc);
+                        if (FreeAuth) {
+                            await FreeAuth.ensureLink('worker', newWorkerRef.id);
+                            await FreeAuth.writeIndexes('worker', newWorkerRef.id, newWorkerDoc, pendingGoogleUser.email);
+                        }
+                        localStorage.setItem('alosta_last_role', 'worker');
+                        localStorage.setItem('alosta_last_phone', phoneCheck.clean);
+                        setPendingGoogleUser(null);
+                        setFailCount(0);
+                        toast(lang === 'ar' ? '✓ تم توثيق حسابك وربطه بحساب Google بنجاح!' : '✓ Worker account verified with Google!');
+                        onLogin('worker', { id: newWorkerRef.id, ...newWorkerDoc });
+                    }
+                } catch (err) {
+                    const msg = AlOstaGoogleAuth ? AlOstaGoogleAuth.formatError(err, lang) : '';
+                    toast(msg || (lang === 'ar' ? 'تعذّر حفظ بيانات التوثيق. تحقق من الإنترنت وحاول مجدداً.' : 'Could not save verification details.'));
+                } finally {
+                    setGoogleLoading(false);
+                }
+            };
+
+            useEffect(() => {
+                if (!(window.firebase && firebase.auth) || (AlOstaGoogleAuth && AlOstaGoogleAuth.hasNativeBridge())) return;
+                let cancelled = false;
+                firebase.auth().getRedirectResult().then(async (res) => {
+                    if (cancelled || !res || !res.user) return;
+                    let savedRole = 'admin';
+                    try { savedRole = sessionStorage.getItem('alosta_google_redirect_role') || 'admin'; sessionStorage.removeItem('alosta_google_redirect_role'); } catch (e) {}
+                    await resolveSignedInGoogleUser(res.user, res.user.email || '', res.user.displayName || '', savedRole);
+                }).catch((err) => {
+                    if (cancelled || !AlOstaGoogleAuth) return;
+                    const msg = AlOstaGoogleAuth.formatError(err, lang);
+                    if (msg) toast(msg);
+                });
+                return () => { cancelled = true; };
+            }, []);
 
             useEffect(() => {
                 if (lockUntil <= Date.now()) {
@@ -16363,6 +16920,141 @@
                             </div>
                         )}
 
+                        {/* Google One-Tap / Credential Manager Sign-In Button */}
+                        {mode === 'login' && (
+                            <div className="mb-3 space-y-2.5">
+                                <button
+                                    type="button"
+                                    disabled={googleLoading || l || lockRemainingSec > 0}
+                                    onClick={handleGoogleSignInClick}
+                                    className="w-full py-3.5 px-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 text-slate-800 dark:text-white font-black text-xs shadow-sm flex items-center justify-center gap-2.5 active:scale-95 transition-all disabled:opacity-50"
+                                >
+                                    <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+                                        <path fill="#4285F4" d="M23.49 12.27c0-.85-.08-1.68-.22-2.48H12v4.69h6.44a5.5 5.5 0 0 1-2.39 3.61v3h3.87c2.26-2.08 3.57-5.15 3.57-8.82z"/>
+                                        <path fill="#34A853" d="M12 24c3.24 0 5.95-1.07 7.93-2.91l-3.87-3c-1.07.72-2.45 1.15-4.06 1.15-3.12 0-5.77-2.11-6.72-4.95H1.28v3.11A12 12 0 0 0 12 24z"/>
+                                        <path fill="#FBBC05" d="M5.28 14.29a7.2 7.2 0 0 1 0-4.58V6.6H1.28a12 12 0 0 0 0 10.8l4-3.11z"/>
+                                        <path fill="#EA4335" d="M12 4.76c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.28 6.6l4 3.11c.95-2.84 3.6-4.95 6.72-4.95z"/>
+                                    </svg>
+                                    <span>
+                                        {googleLoading
+                                            ? (lang === 'ar' ? 'جاري التحقق عبر Google...' : 'Signing in with Google...')
+                                            : (lang === 'ar' ? 'المتابعة بحساب Google (موصى به)' : 'Continue with Google')}
+                                    </span>
+                                </button>
+                                <div className="flex items-center gap-2 px-1">
+                                    <div className="flex-1 h-px bg-slate-200 dark:bg-slate-700"></div>
+                                    <span className="text-[10px] font-bold text-slate-400">
+                                        {lang === 'ar' ? 'أو الدخول بالهاتف / كود التفعيل' : 'or use phone / code'}
+                                    </span>
+                                    <div className="flex-1 h-px bg-slate-200 dark:bg-slate-700"></div>
+                                </div>
+                            </div>
+                        )}
+
+                        {mode === 'google_onboard' && pendingGoogleUser ? (
+                            <form onSubmit={handleCompleteGoogleOnboard} className="space-y-2.5">
+                                <div className="p-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800/70 text-right space-y-1">
+                                    <div className="text-xs font-black text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5">
+                                        <Icon name="shield-check" size={15} />
+                                        <span>{lang === 'ar' ? 'توثيق الاسم ورقم الهاتف (لمرة واحدة فقط)' : 'One-Time Identity Verification'}</span>
+                                    </div>
+                                    <p className="text-[10.5px] font-bold text-slate-600 dark:text-slate-300 dir-ltr text-right truncate">
+                                        {pendingGoogleUser.email}
+                                    </p>
+                                </div>
+                                {type === 'admin' ? (
+                                    <div className="bg-slate-50 dark:bg-slate-900 p-3.5 rounded-2xl border border-slate-200/80 dark:border-slate-700 focus-within:border-indigo-500 flex items-center gap-3">
+                                        <Icon name="user" className="text-slate-400 shrink-0" />
+                                        <input
+                                            value={d.u}
+                                            onChange={e => setD({ ...d, u: e.target.value })}
+                                            placeholder={lang === 'ar' ? 'الاسم الكامل الحقيقي للمقاول' : 'Full Contractor Name'}
+                                            className="w-full outline-none font-bold text-sm bg-transparent text-slate-800 dark:text-white"
+                                            required
+                                        />
+                                    </div>
+                                ) : (
+                                    <>
+                                        <div className="bg-slate-50 dark:bg-slate-900 p-3.5 rounded-2xl border border-slate-200/80 dark:border-slate-700 focus-within:border-emerald-500 flex items-center gap-3">
+                                            <Icon name="user" className="text-slate-400 shrink-0" />
+                                            <input
+                                                value={d.name}
+                                                onChange={e => setD({ ...d, name: e.target.value })}
+                                                placeholder={lang === 'ar' ? 'الاسم الكامل الحقيقي للعامل' : 'Full Worker Name'}
+                                                className="w-full outline-none font-bold text-sm bg-transparent text-slate-800 dark:text-white"
+                                                required
+                                            />
+                                        </div>
+                                        <div className="grid grid-cols-2 gap-2">
+                                            <div className="bg-slate-50 dark:bg-slate-900 p-3 rounded-2xl border border-slate-200/80 dark:border-slate-700 flex items-center gap-2">
+                                                <Icon name="briefcase" size={16} className="text-slate-400 shrink-0" />
+                                                <select value={d.spec} onChange={e => setD({ ...d, spec: e.target.value })} className="w-full outline-none font-bold text-xs bg-transparent text-slate-700 dark:text-slate-200" required>
+                                                    <option value="">{tr('spec')}</option>
+                                                    {SPECIALTIES.map(s => <option key={s} value={s}>{s}</option>)}
+                                                </select>
+                                            </div>
+                                            <div className="bg-slate-50 dark:bg-slate-900 p-3 rounded-2xl border border-slate-200/80 dark:border-slate-700 flex items-center gap-2">
+                                                <Icon name="map-pin" size={16} className="text-slate-400 shrink-0" />
+                                                <select value={d.gov} onChange={e => setD({ ...d, gov: e.target.value })} className="w-full outline-none font-bold text-xs bg-transparent text-slate-700 dark:text-slate-200" required>
+                                                    <option value="">{tr('gov')}</option>
+                                                    {GOVERNORATES.map(g => <option key={g} value={g}>{g}</option>)}
+                                                </select>
+                                            </div>
+                                        </div>
+                                        <div className="bg-slate-50 dark:bg-slate-900 p-3.5 rounded-2xl border border-slate-200/80 dark:border-slate-700 flex items-center gap-3">
+                                            <Icon name="wallet" className="text-slate-400 shrink-0" />
+                                            <input
+                                                type="text"
+                                                inputMode="decimal"
+                                                value={d.wage}
+                                                onChange={e => setD({ ...d, wage: normalizeDigits(e.target.value) })}
+                                                placeholder={lang === 'ar' ? 'الأجر اليومي (مثلاً 25 = 25,000 د.ع)' : tr('wagePl')}
+                                                className="w-full outline-none font-bold text-sm bg-transparent text-slate-800 dark:text-white"
+                                            />
+                                        </div>
+                                    </>
+                                )}
+                                <div className="bg-slate-50 dark:bg-slate-900 p-3.5 rounded-2xl border border-slate-200/80 dark:border-slate-700 focus-within:border-indigo-500 flex items-center gap-3">
+                                    <Icon name="phone" className="text-slate-400 shrink-0" />
+                                    <input
+                                        type="tel"
+                                        inputMode="tel"
+                                        maxLength={11}
+                                        value={d.phone}
+                                        onChange={e => setD({ ...d, phone: normalizeIraqiPhone(e.target.value) })}
+                                        placeholder={lang === 'ar' ? 'رقم الهاتف العراقي (07XXXXXXXXX)' : '07XXXXXXXXX'}
+                                        className="w-full outline-none font-bold text-sm bg-transparent text-slate-800 dark:text-white dir-ltr text-left tracking-wider"
+                                        required
+                                    />
+                                    {d.phone.length > 0 && (
+                                        <span className={`text-[10px] font-black px-2 py-0.5 rounded-lg shrink-0 ${isPhoneValid ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300' : 'bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300'}`}>
+                                            {isPhoneValid ? '✓' : `${cleanPhoneVal.length}/11`}
+                                        </span>
+                                    )}
+                                </div>
+                                <button
+                                    type="submit"
+                                    disabled={googleLoading}
+                                    className={`w-full bg-gradient-to-r ${accentGrad} text-white py-3.5 rounded-2xl font-black text-xs shadow-lg active:scale-95 transition-all disabled:opacity-50`}
+                                >
+                                    {googleLoading
+                                        ? (lang === 'ar' ? 'جاري حفظ التوثيق...' : 'Saving verification...')
+                                        : (lang === 'ar' ? 'توثيق البيانات والدخول ✓' : 'Verify & Continue ✓')}
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setPendingGoogleUser(null);
+                                        setMode('login');
+                                        try { firebase.auth().signOut(); } catch (e) {}
+                                        if (AlOstaGoogleAuth) AlOstaGoogleAuth.clearNativeState();
+                                    }}
+                                    className="w-full py-2.5 rounded-xl bg-slate-100 dark:bg-slate-900 text-slate-500 font-bold text-xs"
+                                >
+                                    {lang === 'ar' ? 'إلغاء واستخدام حساب آخر' : 'Cancel'}
+                                </button>
+                            </form>
+                        ) : (
                         <form onSubmit={sub} className="space-y-2.5">
                             {type === 'admin' ? (
                                 <>
@@ -16654,7 +17346,9 @@
                                 )}
                             </button>
                         </form>
+                        )}
 
+                        {mode !== 'google_onboard' && (
                         <button
                             type="button"
                             onClick={() => { setPendingCodeWorker(null); setMode(mode === 'login' ? 'register' : 'login'); setLoginMethod('phone'); refreshHumanCode(); }}
@@ -16662,6 +17356,7 @@
                         >
                             {mode === 'login' ? tr('newAccount') : tr('haveAccount')}
                         </button>
+                        )}
                     </div>
                 </div>
             );
@@ -18342,6 +19037,7 @@
                     }
                 } catch (e) {}
                 localStorage.removeItem('cw_v42_s');
+                if (AlOstaGoogleAuth) AlOstaGoogleAuth.clearNativeState();
                 try { await AlOstaServerAuth.signOut(); } catch (e) {}
                 setS(null);
             };
