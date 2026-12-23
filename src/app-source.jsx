@@ -3,7 +3,7 @@
             if (l) l.style.display = 'none';
         })();
 
-        const APP_VERSION = "1.0.51";
+        const APP_VERSION = "1.0.52";
 
         const firebaseConfig = { apiKey: "AIzaSyDpeicW_gpXfqeuur7g08nQ9Nr0DTIkoaM", authDomain: "craftsmanapp-3e46b.firebaseapp.com", projectId: "craftsmanapp-3e46b", storageBucket: "craftsmanapp-3e46b.firebasestorage.app", messagingSenderId: "567712814306", appId: "1:567712814306:web:f27769f9ce59af1a22fabb" };
 
@@ -7350,6 +7350,7 @@
                 if (workerProjs.length === 0) return null;
                 if (workerProjs.length === 1) {
                     const onlyP = workerProjs[0];
+                    if (onlyP.date && att.date && String(att.date) < String(onlyP.date)) return null;
                     if (onlyP.createdAt && att.timeIn && Number(att.timeIn) < (Number(onlyP.createdAt) - 5000)) return null;
                     if (onlyP.workerJoinedAt && onlyP.workerJoinedAt[att.workerId] && att.timeIn && Number(att.timeIn) < (Number(onlyP.workerJoinedAt[att.workerId]) - 5000)) return null;
                     return onlyP.id;
@@ -7360,8 +7361,8 @@
                     if (p.workerJoinedAt && p.workerJoinedAt[att.workerId] && att.timeIn && Number(att.timeIn) < (Number(p.workerJoinedAt[att.workerId]) - 5000)) return false;
                     return true;
                 });
-                const pool = eligible.length > 0 ? eligible : workerProjs;
-                const sortedOldestFirst = [...pool].sort((a, b) => {
+                if (eligible.length === 0) return null;
+                const sortedOldestFirst = [...eligible].sort((a, b) => {
                     const aJoin = Number(a.workerJoinedAt?.[att.workerId] || a.createdAt || 0);
                     const bJoin = Number(b.workerJoinedAt?.[att.workerId] || b.createdAt || 0);
                     if (aJoin !== bJoin) return aJoin - bJoin;

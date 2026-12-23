@@ -1644,8 +1644,28 @@
         const projs = Array.isArray(projects) ? projects : [];
         const coords = att.inLoc || options.liveCoords || null;
         if (coords && att.manualProjectOverride !== true) {
-            const scan = matchWorkerAcrossProjects(coords, projs, {
-                workerId: att.workerId || options.workerId || '',
+            const wId = att.workerId || options.workerId || '';
+            const attTime = Number(att.timeIn || 0);
+            const attDate = att.date ? String(att.date) : '';
+            const eligibleProjs = projs.filter(p => {
+                if (!p || !p.id) return false;
+                if (att.projectId && p.id === att.projectId) return true;
+                if (p.date && attDate && attDate < String(p.date)) return false;
+                if (p.createdAt && attTime > 0 && attTime < (Number(p.createdAt) - 5000)) return false;
+                if (p.workerJoinedAt && wId && p.workerJoinedAt[wId]) {
+                    const joinTs = Number(p.workerJoinedAt[wId]);
+                    if (joinTs > 0) {
+                        if (attTime > 0 && attTime < (joinTs - 5000)) return false;
+                        if (attTime <= 0 && attDate) {
+                            const joinDate = new Date(joinTs).toISOString().split('T')[0];
+                            if (attDate < joinDate) return false;
+                        }
+                    }
+                }
+                return true;
+            });
+            const scan = matchWorkerAcrossProjects(coords, eligibleProjs, {
+                workerId: wId,
                 preferredProjectId: att.projectId || '',
                 extractCoordsFn: options.extractCoordsFn
             });
