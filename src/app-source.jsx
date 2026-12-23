@@ -3,7 +3,7 @@
             if (l) l.style.display = 'none';
         })();
 
-        const APP_VERSION = "1.0.50";
+        const APP_VERSION = "1.0.51";
 
         const firebaseConfig = { apiKey: "AIzaSyDpeicW_gpXfqeuur7g08nQ9Nr0DTIkoaM", authDomain: "craftsmanapp-3e46b.firebaseapp.com", projectId: "craftsmanapp-3e46b", storageBucket: "craftsmanapp-3e46b.firebasestorage.app", messagingSenderId: "567712814306", appId: "1:567712814306:web:f27769f9ce59af1a22fabb" };
 
@@ -2765,7 +2765,7 @@
             }, [isOpen, onClose]);
             if (!isOpen) return null;
             return (
-                <div className="fixed inset-0 z-[600] flex items-center justify-center bg-black/70 p-4" onClick={onClose}>
+                <div className="fixed inset-0 flex items-center justify-center bg-black/70 p-4" style={{ zIndex: 960 }} onClick={onClose}>
                     <div className="bg-white dark:bg-slate-800 w-full max-w-xs rounded-3xl p-5 text-center shadow-2xl border dark:border-slate-700" onClick={e => e.stopPropagation()}>
                         <h3 className="font-black text-lg mb-2">{title}</h3>
                         <p className="text-sm text-slate-500 dark:text-slate-400 mb-6">{message}</p>
@@ -5039,6 +5039,12 @@
                 });
             }, [openSettings]);
 
+            useEffect(() => {
+                const onCloseOverlays = () => setOpenSettings(false);
+                window.addEventListener('alosta-close-overlays', onCloseOverlays);
+                return () => window.removeEventListener('alosta-close-overlays', onCloseOverlays);
+            }, []);
+
             return (
                 <>
                     <button
@@ -5051,14 +5057,15 @@
                         <Icon name="settings" size={18} />
                     </button>
 
-                    {openSettings && (
+                    {openSettings && ((node) => (typeof ReactDOM !== 'undefined' && typeof ReactDOM.createPortal === 'function' ? ReactDOM.createPortal(node, document.body) : node))(
                         <div
-                            className="fixed inset-0 z-[9500] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 animate-enter"
+                            className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 animate-enter"
+                            style={{ zIndex: 550, paddingBottom: 'calc(78px + var(--dock-bottom-gap, 10px))' }}
                             onClick={() => setOpenSettings(false)}
                         >
                             <div
                                 className="bg-white dark:bg-slate-800 w-full max-w-xs rounded-3xl p-5 shadow-2xl border border-slate-200 dark:border-slate-700 space-y-3"
-                                style={{ direction: lang === 'ar' ? 'rtl' : 'ltr' }}
+                                style={{ direction: lang === 'ar' ? 'rtl' : 'ltr', maxHeight: '100%', overflowY: 'auto' }}
                                 onClick={e => e.stopPropagation()}
                             >
                                 <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-100 dark:border-slate-700">
@@ -5735,6 +5742,18 @@
 
             const navigateView = (nextView, options = {}) => {
                 const { pushHistory = true } = options;
+                try { window.dispatchEvent(new Event('alosta-close-overlays')); } catch (e) {}
+                setModals({});
+                setExpWorkerId('');
+                setExpFundingMode('cash');
+                setConfirmData({});
+                setSpeedDialOpen(false);
+                setUpgradeModal(prev => (prev && prev.open ? { ...prev, open: false } : prev));
+                setStoreRatingModal(prev => (prev && prev.open ? { ...prev, open: false } : prev));
+                setPaintPickerState(prev => (prev && prev.open ? { ...prev, open: false } : prev));
+                setStoreQrModal(null);
+                setSettleExpenseTarget(null);
+                setShowLocationBar(false);
                 if (nextView === view) {
                     if (nextView === 'project' && selectedProject) {
                         setPageAnim('page-stage-zoom');
