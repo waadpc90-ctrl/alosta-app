@@ -313,7 +313,7 @@ object AlOstaApkUpdater {
             val archiveInfo = context.packageManager.getPackageArchiveInfo(apkFile.absolutePath, flags)
             val installedCerts = extractSigningCertSha256Set(installedInfo)
             val archiveCerts = extractSigningCertSha256Set(archiveInfo)
-            if (installedCerts.isEmpty()) return true
+            if (installedCerts.isEmpty()) return false
             if (archiveCerts.isEmpty()) return false
             installedCerts.any { it in archiveCerts }
         } catch (_: Exception) {
@@ -635,12 +635,7 @@ object AlOstaApkUpdater {
                 return ConnectionResult(conn, currentUrl, code)
             }
         }
-        val finalConn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
-            instanceFollowRedirects = true
-            connectTimeout = 15000
-            readTimeout = 30000
-        }
-        return ConnectionResult(finalConn, currentUrl, finalConn.responseCode)
+        throw SecurityException("Too many redirects while downloading update")
     }
 
     fun startSmartUpdate(

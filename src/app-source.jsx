@@ -2016,11 +2016,11 @@
 
         const validateAccountPassword = (rawPwd = '') => {
             const pwd = String(rawPwd || '').trim();
-            if (pwd.length < 4) {
+            if (pwd.length < 8) {
                 return {
                     valid: false,
-                    errorAr: 'يرجى اختيار كلمة مرور قوية لا تقل عن 4 أحرف أو أرقام',
-                    errorEn: 'Password must be at least 4 characters'
+                    errorAr: 'يرجى اختيار كلمة مرور قوية لا تقل عن 8 أحرف أو أرقام',
+                    errorEn: 'Password must be at least 8 characters'
                 };
             }
             if (/^(.)\1{3,}$/.test(pwd)) {
@@ -8702,6 +8702,7 @@
                                                 <a
                                                     href={`https://maps.google.com/?q=${(alert.outLoc || alert.inLoc).lat},${(alert.outLoc || alert.inLoc).lng}`}
                                                     target="_blank"
+                                                    rel="noopener noreferrer"
                                                     className="p-2 bg-white/20 hover:bg-white/30 rounded-xl text-white active:scale-95"
                                                     title="Map"
                                                 >
@@ -9779,6 +9780,7 @@
                                                                                 <a
                                                                                     href={`https://wa.me/${waPhone}?text=${encodeURIComponent(waText)}`}
                                                                                     target="_blank"
+                                                                                    rel="noopener noreferrer"
                                                                                     onClick={() => {
                                                                                         haptic(15);
                                                                                         if (!ord.sentViaWhatsApp) {
@@ -9963,6 +9965,7 @@
                                                         <a
                                                             href={navUrl}
                                                             target="_blank"
+                                                            rel="noopener noreferrer"
                                                             className="px-3 py-1.5 rounded-xl bg-white/10 border border-white/15 text-white text-[11px] font-black flex items-center gap-1 active:scale-95"
                                                         >
                                                             <Icon name="navigation" size={12} />
@@ -9973,6 +9976,7 @@
                                                         <a
                                                             href={`https://wa.me/${waPhone}`}
                                                             target="_blank"
+                                                            rel="noopener noreferrer"
                                                             className="px-2.5 py-1.5 rounded-xl bg-emerald-600 text-white text-[11px] font-black flex items-center gap-1 active:scale-95"
                                                         >
                                                             <Icon name="message-circle" size={13} />
@@ -10336,6 +10340,7 @@
                                                         <a
                                                             href={waUrl}
                                                             target="_blank"
+                                                            rel="noopener noreferrer"
                                                             onClick={() => {
                                                                 haptic(15);
                                                                 executeStorePurchaseToSite({
@@ -10456,7 +10461,7 @@
                                                             <div className="grid grid-cols-2 gap-2 pt-2 border-t dark:border-slate-700">
                                                                 {req?.status === 'accepted' ? (
                                                                     <>
-                                                                        <a href={`https://wa.me/${waPhone}`} target="_blank" className="bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 py-2 rounded-xl font-bold text-xs flex justify-center items-center gap-1 active:scale-95">
+                                                                        <a href={`https://wa.me/${waPhone}`} target="_blank" rel="noopener noreferrer" className="bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 py-2 rounded-xl font-bold text-xs flex justify-center items-center gap-1 active:scale-95">
                                                                             <Icon name="message-circle" size={14} /> {tr('whatsapp')}
                                                                         </a>
                                                                         <button onClick={() => inviteToStaff(req.id)} className="bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-400 py-2 rounded-xl font-bold text-xs flex justify-center items-center gap-1 active:scale-95">
@@ -11389,6 +11394,7 @@
                                             <a
                                                 href={`https://maps.google.com/?q=${(r.outLoc || r.inLoc).lat},${(r.outLoc || r.inLoc).lng}`}
                                                 target="_blank"
+                                                rel="noopener noreferrer"
                                                 className="p-2.5 bg-rose-100 dark:bg-rose-900/50 text-rose-600 dark:text-rose-300 rounded-xl active:scale-95"
                                             >
                                                 <Icon name="map-pin" size={16} />
@@ -11485,6 +11491,7 @@
                                             <a
                                                 href={`https://maps.google.com/?q=${r.inLoc.lat},${r.inLoc.lng}`}
                                                 target="_blank"
+                                                rel="noopener noreferrer"
                                                 className="p-2.5 bg-indigo-50 dark:bg-indigo-900/40 text-indigo-600 dark:text-indigo-300 rounded-xl active:scale-95"
                                             >
                                                 <Icon name="map-pin" size={16} />
@@ -12138,7 +12145,7 @@
                             <button type="button" onClick={() => copyToClipboard(qrWorker?.loginCode || '', () => addToast(lang === 'ar' ? 'تم النسخ ✓' : 'Copied ✓'))} className="w-full bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 py-3.5 rounded-xl font-bold mb-2.5 flex justify-center gap-2 items-center active:scale-95">
                                 <Icon name="copy" /> {tr('copy')}
                             </button>
-                            <a href={`https://wa.me/${formatWhatsAppPhone(qrWorker?.phone)}?text=${encodeURIComponent(tr('welcomeWa') + (qrWorker?.loginCode || '') + '*')}`} target="_blank" className="w-full bg-emerald-500 text-white py-3.5 rounded-xl font-bold flex justify-center gap-2 items-center active:scale-95">
+                            <a href={`https://wa.me/${formatWhatsAppPhone(qrWorker?.phone)}?text=${encodeURIComponent(tr('welcomeWa') + (qrWorker?.loginCode || '') + '*')}`} target="_blank" rel="noopener noreferrer" className="w-full bg-emerald-500 text-white py-3.5 rounded-xl font-bold flex justify-center gap-2 items-center active:scale-95">
                                 <Icon name="message-circle" /> {tr('sendWa')}
                             </a>
                         </div>
@@ -12756,6 +12763,7 @@
                                             )
                                         )}`}
                                         target="_blank"
+                                        rel="noopener noreferrer"
                                         onClick={() => {
                                             haptic(15);
                                             const targetProj = data.projects.find(p => p.id === orderTargetProjId) || selectedProject || activeRefProject || data.projects[0] || null;
@@ -13806,7 +13814,7 @@
                                         <a
                                             href={`https://wa.me/${formatWhatsAppPhone(appSettings.subscriptionWhatsapp)}?text=${encodeURIComponent(`مرحباً إدارة تطبيق الأسطة، أرغب بتفعيل باقة المقاول المحترف (Pro)\n• الحساب: ${adminId}\n• مدة الاشتراك المطلوبة: ${selectedOpt.label}\n• القيمة: ${selectedOpt.price.toLocaleString('en-US')} د.ع`)}`}
                                             target="_blank"
-                                            rel="noreferrer"
+                                            rel="noopener noreferrer"
                                             className="w-full py-4 bg-emerald-600 hover:bg-emerald-700 text-white rounded-2xl font-black text-sm flex items-center justify-center gap-2 shadow-lg active:scale-95"
                                         >
                                             <Icon name="message-circle" size={18} />
@@ -18309,11 +18317,11 @@
                                 <p className="text-sm text-slate-600 dark:text-slate-300 whitespace-pre-wrap leading-relaxed font-semibold">{ad.content}</p>
                             </div>
 
-                            {ad.linkUrl && (
+                            {/^https:\/\//i.test(String(ad.linkUrl || '').trim()) && (
                                 <a
-                                    href={ad.linkUrl}
+                                    href={String(ad.linkUrl).trim()}
                                     target="_blank"
-                                    rel="noreferrer"
+                                    rel="noopener noreferrer"
                                     className="w-full mb-2.5 bg-emerald-600 hover:bg-emerald-700 text-white py-3.5 rounded-2xl font-black text-sm shadow-md flex items-center justify-center gap-2 active:scale-95 transition-transform"
                                 >
                                     <Icon name="external-link" size={16} />

@@ -108,7 +108,7 @@ object AlOstaSecurityVault {
                 Pair(urlObj.protocol ?: "", urlObj.host ?: "")
             }
             val scheme = schemeRaw.lowercase(Locale.ROOT)
-            if (scheme != "https" && scheme != "http") return false
+            if (scheme != "https") return false
             val host = hostRaw.lowercase(Locale.ROOT).trim('[', ']')
             if (host.isEmpty()) return false
             if (host == "localhost" ||
@@ -162,7 +162,6 @@ object AlOstaSecurityVault {
             return true
         }
         return lower.startsWith("https://") ||
-            lower.startsWith("http://") ||
             lower.startsWith("whatsapp://") ||
             lower.startsWith("tel:") ||
             lower.startsWith("mailto:") ||

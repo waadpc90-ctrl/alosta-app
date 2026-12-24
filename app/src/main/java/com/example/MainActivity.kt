@@ -142,10 +142,7 @@ open class MainActivity : ComponentActivity() {
         }
 
         val deepLinkQuery = intent?.data?.encodedQuery?.takeIf { it.isNotBlank() }
-        val isStorePortalLink = deepLinkQuery?.contains("storePortal", ignoreCase = true) == true ||
-            intent?.data?.scheme.equals("alosta", ignoreCase = true)
         val basePage = if (
-            isStorePortalLink ||
             isDashboardMode ||
             packageName.contains("dashboard", ignoreCase = true)
         ) {
@@ -307,7 +304,15 @@ class AndroidAppBridge(
         val isDash = context.packageName.contains("dashboard", ignoreCase = true)
         val lastUpdateTime = AlOstaApkUpdater.getInstalledLastUpdateTime(context)
         val firstInstallTime = AlOstaApkUpdater.getInstalledFirstInstallTime(context)
-        return """{"packageName":"${context.packageName}","versionName":"${BuildConfig.VERSION_NAME}","versionCode":${BuildConfig.VERSION_CODE},"buildTimeMs":${BuildConfig.BUILD_TIMESTAMP_MS},"lastUpdateTime":$lastUpdateTime,"firstInstallTime":$firstInstallTime,"isDashboard":$isDash}"""
+        return org.json.JSONObject().apply {
+            put("packageName", context.packageName)
+            put("versionName", BuildConfig.VERSION_NAME)
+            put("versionCode", BuildConfig.VERSION_CODE)
+            put("buildTimeMs", BuildConfig.BUILD_TIMESTAMP_MS)
+            put("lastUpdateTime", lastUpdateTime)
+            put("firstInstallTime", firstInstallTime)
+            put("isDashboard", isDash)
+        }.toString()
     }
 
     @JavascriptInterface
@@ -768,16 +773,30 @@ class AndroidAppBridge(
         if (!isTrustedCallerOrigin()) return false
         return try {
             val cleanBase64 = base64Data.substringAfter("base64,", base64Data).trim()
-            if (cleanBase64.isEmpty()) return false
+            if (cleanBase64.isEmpty() || cleanBase64.length > 14_000_000) return false
             val bytes = android.util.Base64.decode(cleanBase64, android.util.Base64.DEFAULT)
-            val safeName = fileName.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "store_qr_${System.currentTimeMillis()}.png" }
-            val finalName = if (safeName.endsWith(".png", true) || safeName.endsWith(".jpg", true)) safeName else "$safeName.png"
+            if (bytes.size < 12 || bytes.size > 10 * 1024 * 1024) return false
+            val isPng = bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() && bytes[2] == 0x4E.toByte() && bytes[3] == 0x47.toByte()
+            val isJpeg = bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() && bytes[2] == 0xFF.toByte()
+            val isGif = bytes[0] == 0x47.toByte() && bytes[1] == 0x49.toByte() && bytes[2] == 0x46.toByte() && bytes[3] == 0x38.toByte()
+            val isWebp = bytes[0] == 0x52.toByte() && bytes[1] == 0x49.toByte() && bytes[2] == 0x46.toByte() && bytes[3] == 0x46.toByte() &&
+                bytes[8] == 0x57.toByte() && bytes[9] == 0x45.toByte() && bytes[10] == 0x42.toByte() && bytes[11] == 0x50.toByte()
+            val (mimeType, ext) = when {
+                isPng -> "image/png" to ".png"
+                isJpeg -> "image/jpeg" to ".jpg"
+                isWebp -> "image/webp" to ".webp"
+                isGif -> "image/gif" to ".gif"
+                else -> return false
+            }
+            val safeName = fileName.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "store_qr_${System.currentTimeMillis()}$ext" }
+            val baseSafeName = safeName.replace(Regex("""\.(png|jpe?g|webp|gif)$""", RegexOption.IGNORE_CASE), "")
+            val finalName = "$baseSafeName$ext"
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val resolver = context.contentResolver
                 val contentValues = android.content.ContentValues().apply {
                     put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, finalName)
-                    put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "image/png")
+                    put(android.provider.MediaStore.MediaColumns.MIME_TYPE, mimeType)
                     put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, android.os.Environment.DIRECTORY_PICTURES + "/AlOsta")
                     put(android.provider.MediaStore.Images.Media.IS_PENDING, 1)
                 }
@@ -1088,7 +1107,7 @@ fun AlOstaAppScreen(
                                 allowFileAccessFromFileURLs = false
                                 @Suppress("DEPRECATION")
                                 allowUniversalAccessFromFileURLs = false
-                                javaScriptCanOpenWindowsAutomatically = true
+                                javaScriptCanOpenWindowsAutomatically = false
                                 setSupportMultipleWindows(true)
                                 loadsImagesAutomatically = true
                                 mediaPlaybackRequiresUserGesture = false
@@ -1119,24 +1138,12 @@ fun AlOstaAppScreen(
                                     request: WebResourceRequest?
                                 ): Boolean {
                                     val url = request?.url?.toString() ?: return false
-                                    if (url.contains("storePortal=", ignoreCase = true) && !url.startsWith("file:///android_asset")) {
-                                        val qIdx = url.indexOf('?')
-                                        val queryPart = if (qIdx >= 0) url.substring(qIdx) else ""
-                                        view?.loadUrl("file:///android_asset/dashboard.html$queryPart")
-                                        return true
-                                    }
                                     return handleExternalUrl(ctx, url)
                                 }
 
                                 @Deprecated("Deprecated in Java")
                                 override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
                                     if (url == null) return false
-                                    if (url.contains("storePortal=", ignoreCase = true) && !url.startsWith("file:///android_asset")) {
-                                        val qIdx = url.indexOf('?')
-                                        val queryPart = if (qIdx >= 0) url.substring(qIdx) else ""
-                                        view?.loadUrl("file:///android_asset/dashboard.html$queryPart")
-                                        return true
-                                    }
                                     return handleExternalUrl(ctx, url)
                                 }
 
@@ -1160,6 +1167,10 @@ fun AlOstaAppScreen(
                                     callback: GeolocationPermissions.Callback?
                                 ) {
                                     if (callback == null) return
+                                    if (!AlOstaSecurityVault.isTrustedWebViewOrigin(origin)) {
+                                        callback.invoke(origin, false, false)
+                                        return
+                                    }
                                     val hasFine = ContextCompat.checkSelfPermission(
                                         ctx,
                                         Manifest.permission.ACCESS_FINE_LOCATION
@@ -1205,6 +1216,7 @@ fun AlOstaAppScreen(
                                     isUserGesture: Boolean,
                                     resultMsg: Message?
                                 ): Boolean {
+                                    if (!isUserGesture) return false
                                     val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
                                     val tempWebView = WebView(ctx)
                                     tempWebView.webViewClient = object : WebViewClient() {
