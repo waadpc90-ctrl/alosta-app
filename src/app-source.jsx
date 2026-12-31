@@ -2120,6 +2120,57 @@
 
         const formatTime = (ts, lang) => ts ? new Date(ts).toLocaleTimeString(lang === 'en' ? 'en-US' : 'ar-IQ', { hour: '2-digit', minute: '2-digit' }) : '--:--';
 
+        const normalizeArabicSearch = (value) => String(value || '')
+            .toLowerCase()
+            .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
+            .replace(/[أإآٱ]/g, 'ا')
+            .replace(/ة/g, 'ه')
+            .replace(/[ىئ]/g, 'ي')
+            .replace(/ؤ/g, 'و')
+            .trim();
+
+        const exportRowsToExcelCsv = (fileName, headers, rows, notify) => {
+            const safeCell = (val) => {
+                let s = val === null || val === undefined ? '' : String(val);
+                if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+                return `"${s.replace(/"/g, '""')}"`;
+            };
+            const lines = [
+                headers.map(safeCell).join(','),
+                ...(rows || []).map(r => r.map(safeCell).join(','))
+            ];
+            const csvContent = '\uFEFF' + lines.join('\r\n');
+            const finalName = fileName.endsWith('.csv') ? fileName : `${fileName}.csv`;
+            try {
+                const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+                if (typeof navigator !== 'undefined' && navigator.share && window.AndroidApp) {
+                    const file = new File([blob], finalName, { type: 'text/csv' });
+                    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+                        navigator.share({ files: [file], title: finalName }).catch(() => {});
+                        if (notify) notify(true, 'share');
+                        return;
+                    }
+                }
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = finalName;
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                setTimeout(() => URL.revokeObjectURL(url), 1500);
+                if (notify) notify(true, 'download');
+            } catch (e) {
+                try {
+                    if (typeof copyToClipboard === 'function') {
+                        copyToClipboard(csvContent, () => { if (notify) notify(true, 'copy'); });
+                        return;
+                    }
+                } catch (e2) {}
+                if (notify) notify(false, 'error');
+            }
+        };
+
         const createNotificationDocId = () => {
             const revTs = String(Math.max(0, 9999999999999 - Date.now())).padStart(13, '0');
             const rand = Math.random().toString(36).slice(2, 8);
@@ -2688,8 +2739,21 @@
         const ToastContainer = ({ toasts }) => (
             <div className="fixed bottom-24 left-1/2 -translate-x-1/2 z-[1000] flex flex-col items-center gap-2 pointer-events-none w-full max-w-xs px-4">
                 {toasts.map(t => (
-                    <div key={t.id} className="w-full text-center py-2.5 px-4 rounded-2xl shadow-xl font-bold text-xs animate-enter bg-slate-900 text-white dark:bg-indigo-600 dark:text-white border border-white/10">
-                        {t.msg}
+                    <div key={t.id} className="pointer-events-auto w-full flex items-center justify-between gap-2 py-2.5 px-4 rounded-2xl shadow-xl font-bold text-xs animate-enter bg-slate-900 text-white dark:bg-indigo-600 dark:text-white border border-white/10">
+                        <span className="flex-1 text-center">{t.msg}</span>
+                        {t.actionLabel && typeof t.onAction === 'function' && (
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    const fn = t.onAction;
+                                    if (typeof t.dismiss === 'function') t.dismiss();
+                                    fn();
+                                }}
+                                className="shrink-0 px-2.5 py-1 rounded-xl bg-amber-400 text-slate-950 font-black text-[11px] active:scale-95"
+                            >
+                                {t.actionLabel}
+                            </button>
+                        )}
                     </div>
                 ))}
             </div>
@@ -4974,6 +5038,11 @@
             const [sunlight, setSunlight] = useState(() => localStorage.getItem('app_sunlight_mode') === '1');
             const [openSettings, setOpenSettings] = useState(false);
             const [linkingGoogle, setLinkingGoogle] = useState(false);
+            const [openBugModal, setOpenBugModal] = useState(false);
+            const [bugText, setBugText] = useState('');
+            const [openDeleteModal, setOpenDeleteModal] = useState(false);
+            const [deleteConfirmText, setDeleteConfirmText] = useState('');
+            const [deletingAccount, setDeletingAccount] = useState(false);
             const [updateStatus, setUpdateStatus] = useState(() => (
                 window.__ALOSTA_UPDATE_STATUS || { available: false, serverVer: APP_VERSION, currentVer: APP_VERSION }
             ));
@@ -5040,10 +5109,75 @@
             }, [openSettings]);
 
             useEffect(() => {
-                const onCloseOverlays = () => setOpenSettings(false);
+                const onCloseOverlays = () => {
+                    setOpenSettings(false);
+                    setOpenBugModal(false);
+                    setOpenDeleteModal(false);
+                };
                 window.addEventListener('alosta-close-overlays', onCloseOverlays);
                 return () => window.removeEventListener('alosta-close-overlays', onCloseOverlays);
             }, []);
+
+            const handleBuildBugReport = () => {
+                const platform = window.AndroidApp ? 'Android APK' : (window.IS_IOS_DEVICE ? 'iOS Web/PWA' : 'Web Browser');
+                const roleLabel = linkMeta?.role || 'guest';
+                const accLabel = linkMeta?.accountId ? String(linkMeta.accountId) : 'N/A';
+                return `بلاغ مشكلة — تطبيق الأسطة v${APP_VERSION}\nالمنصة: ${platform}\nنوع الحساب: ${roleLabel} (${accLabel})\n\nوصف المشكلة:\n${String(bugText || '').trim()}`;
+            };
+
+            const handleDeleteOwnAccount = async () => {
+                if (!linkMeta || !linkMeta.accountId || deletingAccount) return;
+                const typed = String(deleteConfirmText || '').trim().toUpperCase();
+                if (typed !== 'حذف' && typed !== 'DELETE') {
+                    if (typeof onLinkToast === 'function') {
+                        onLinkToast(lang === 'ar' ? 'اكتب كلمة "حذف" للتأكيد أولاً' : 'Type "DELETE" to confirm');
+                    }
+                    return;
+                }
+                setDeletingAccount(true);
+                try {
+                    const col = linkMeta.role === 'admin' ? 'admins' : 'workers';
+                    const accId = String(linkMeta.accountId);
+                    const fsDb = (window.firebase && typeof firebase.firestore === 'function') ? firebase.firestore() : null;
+                    const authUser = (window.firebase && firebase.auth) ? firebase.auth().currentUser : null;
+
+                    if (authUser && !authUser.isAnonymous && fsDb) {
+                        try { await fsDb.collection('auth_links').doc(authUser.uid).delete(); } catch (e) {}
+                    }
+                    if (fsDb) {
+                        await fsDb.collection(col).doc(accId).delete();
+                    }
+                    if (authUser && !authUser.isAnonymous && typeof authUser.delete === 'function') {
+                        try {
+                            await authUser.delete();
+                        } catch (authErr) {
+                            if (authErr && authErr.code === 'auth/requires-recent-login') {
+                                setDeletingAccount(false);
+                                if (typeof onLinkToast === 'function') {
+                                    onLinkToast(lang === 'ar'
+                                        ? '⚠️ لأمان حسابك: سجّل خروج ثم ادخل مرة أخرى ثم أعد محاولة حذف الحساب.'
+                                        : '⚠️ Please log out and back in, then try deleting your account again.');
+                                }
+                                return;
+                            }
+                        }
+                    }
+                    if (typeof onLinkToast === 'function') {
+                        onLinkToast(lang === 'ar' ? 'تم حذف حسابك بنجاح' : 'Account deleted');
+                    }
+                    setOpenDeleteModal(false);
+                    setOpenSettings(false);
+                    if (typeof onLogout === 'function') onLogout();
+                } catch (err) {
+                    if (typeof onLinkToast === 'function') {
+                        onLinkToast(lang === 'ar'
+                            ? 'تعذّر حذف الحساب حالياً. تأكد من الاتصال أو راسل waadpc90@gmail.com'
+                            : 'Could not delete account now. Contact waadpc90@gmail.com');
+                    }
+                } finally {
+                    setDeletingAccount(false);
+                }
+            };
 
             return (
                 <>
@@ -5203,9 +5337,45 @@
                                     </button>
                                 )}
 
-                                {/* 4. Logout Button (When logged in) */}
+                                {/* 3c. Help, Report Issue & Legal Links */}
+                                <div className="pt-2 border-t border-slate-100 dark:border-slate-700 space-y-2">
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            haptic();
+                                            setBugText('');
+                                            setOpenBugModal(true);
+                                        }}
+                                        className="w-full p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800/60 font-black text-xs flex items-center justify-center gap-2 active:scale-95 transition-all"
+                                    >
+                                        <Icon name="alert-triangle" size={16} />
+                                        <span>{lang === 'ar' ? 'بلّغ عن مشكلة' : 'Report a Problem'}</span>
+                                    </button>
+                                    <div className="grid grid-cols-2 gap-2">
+                                        <a
+                                            href="./privacy-policy.html"
+                                            target={window.AndroidApp ? undefined : '_blank'}
+                                            rel="noopener noreferrer"
+                                            className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-600 dark:text-slate-300 flex items-center justify-center gap-1"
+                                        >
+                                            <Icon name="shield" size={13} />
+                                            <span>{lang === 'ar' ? 'الخصوصية' : 'Privacy'}</span>
+                                        </a>
+                                        <a
+                                            href="./terms-of-use.html"
+                                            target={window.AndroidApp ? undefined : '_blank'}
+                                            rel="noopener noreferrer"
+                                            className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-600 dark:text-slate-300 flex items-center justify-center gap-1"
+                                        >
+                                            <Icon name="external-link" size={13} />
+                                            <span>{lang === 'ar' ? 'الشروط' : 'Terms'}</span>
+                                        </a>
+                                    </div>
+                                </div>
+
+                                {/* 4. Logout & Account Deletion (When logged in) */}
                                 {onLogout && (
-                                    <div className="pt-2 border-t border-slate-100 dark:border-slate-700">
+                                    <div className="pt-2 border-t border-slate-100 dark:border-slate-700 space-y-2">
                                         <button
                                             type="button"
                                             onClick={() => {
@@ -5218,6 +5388,20 @@
                                             <Icon name="log-out" size={17} />
                                             <span>{lang === 'ar' ? 'تسجيل الخروج من الحساب' : 'Log Out'}</span>
                                         </button>
+                                        {linkMeta && linkMeta.accountId && (
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    haptic();
+                                                    setDeleteConfirmText('');
+                                                    setOpenDeleteModal(true);
+                                                }}
+                                                className="w-full py-2 px-3 rounded-xl text-[11px] font-bold text-rose-500 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 flex items-center justify-center gap-1.5 transition-all"
+                                            >
+                                                <Icon name="trash-2" size={13} />
+                                                <span>{lang === 'ar' ? 'حذف حسابي نهائياً' : 'Delete My Account'}</span>
+                                            </button>
+                                        )}
                                     </div>
                                 )}
                                 <div className="pt-2 border-t border-slate-100 dark:border-slate-700 space-y-2 text-center">
@@ -5319,6 +5503,124 @@
                                         <span>🛡️</span>
                                         <span>{lang === 'ar' ? `الإصدار v${APP_VERSION} — آخر التحديثات مفعّلة ✓` : `Version v${APP_VERSION} — Latest Updates Active ✓`}</span>
                                     </span>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+
+                    {openBugModal && ((node) => (typeof ReactDOM !== 'undefined' && typeof ReactDOM.createPortal === 'function' ? ReactDOM.createPortal(node, document.body) : node))(
+                        <div
+                            className="fixed inset-0 bg-black/70 flex items-center justify-center p-4 animate-enter"
+                            style={{ zIndex: 965 }}
+                            onClick={() => setOpenBugModal(false)}
+                        >
+                            <div
+                                className="bg-white dark:bg-slate-800 w-full max-w-xs rounded-3xl p-5 shadow-2xl border border-slate-200 dark:border-slate-700 space-y-3"
+                                style={{ direction: lang === 'ar' ? 'rtl' : 'ltr' }}
+                                onClick={e => e.stopPropagation()}
+                            >
+                                <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-700">
+                                    <h3 className="font-black text-sm text-slate-800 dark:text-white flex items-center gap-2">
+                                        <Icon name="alert-triangle" size={17} className="text-amber-500" />
+                                        <span>{lang === 'ar' ? 'بلّغ عن مشكلة' : 'Report a Problem'}</span>
+                                    </h3>
+                                    <button type="button" onClick={() => setOpenBugModal(false)} className="p-1.5 rounded-xl bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-200">
+                                        <Icon name="x" size={15} />
+                                    </button>
+                                </div>
+                                <textarea
+                                    rows={4}
+                                    value={bugText}
+                                    onChange={e => setBugText(e.target.value)}
+                                    placeholder={lang === 'ar' ? 'اشرح المشكلة التي واجهتك باختصار (الشاشة، الخطوة)...' : 'Briefly describe the issue...'}
+                                    className="w-full p-3 rounded-2xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-bold outline-none resize-none"
+                                />
+                                <p className="text-[10px] font-bold text-slate-400">
+                                    {lang === 'ar' ? `سيتم إرفاق رقم الإصدار (v${APP_VERSION}) ونوع الجهاز تلقائياً.` : `Version v${APP_VERSION} & platform will be attached automatically.`}
+                                </p>
+                                <div className="grid grid-cols-2 gap-2">
+                                    <a
+                                        href={`mailto:waadpc90@gmail.com?subject=${encodeURIComponent('بلاغ مشكلة - تطبيق الأسطة v' + APP_VERSION)}&body=${encodeURIComponent(handleBuildBugReport())}`}
+                                        onClick={(e) => {
+                                            if (!String(bugText || '').trim()) {
+                                                e.preventDefault();
+                                                if (typeof onLinkToast === 'function') onLinkToast(lang === 'ar' ? 'اكتب وصف المشكلة أولاً' : 'Enter issue details first');
+                                            }
+                                        }}
+                                        className="py-2.5 px-3 rounded-xl bg-indigo-600 text-white font-black text-xs text-center flex items-center justify-center gap-1"
+                                    >
+                                        <span>{lang === 'ar' ? 'إرسال بالبريد' : 'Send Email'}</span>
+                                    </a>
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            if (!String(bugText || '').trim()) {
+                                                if (typeof onLinkToast === 'function') onLinkToast(lang === 'ar' ? 'اكتب وصف المشكلة أولاً' : 'Enter issue details first');
+                                                return;
+                                            }
+                                            copyToClipboard(handleBuildBugReport(), () => {
+                                                if (typeof onLinkToast === 'function') onLinkToast(lang === 'ar' ? 'تم نسخ البلاغ ✓' : 'Report copied ✓');
+                                            });
+                                        }}
+                                        className="py-2.5 px-3 rounded-xl bg-slate-100 dark:bg-slate-700 text-slate-800 dark:text-white font-black text-xs flex items-center justify-center gap-1"
+                                    >
+                                        <Icon name="copy" size={13} />
+                                        <span>{lang === 'ar' ? 'نسخ' : 'Copy'}</span>
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+
+                    {openDeleteModal && ((node) => (typeof ReactDOM !== 'undefined' && typeof ReactDOM.createPortal === 'function' ? ReactDOM.createPortal(node, document.body) : node))(
+                        <div
+                            className="fixed inset-0 bg-black/75 flex items-center justify-center p-4 animate-enter"
+                            style={{ zIndex: 965 }}
+                            onClick={() => !deletingAccount && setOpenDeleteModal(false)}
+                        >
+                            <div
+                                className="bg-white dark:bg-slate-800 w-full max-w-xs rounded-3xl p-5 shadow-2xl border border-rose-300 dark:border-rose-800 space-y-3"
+                                style={{ direction: lang === 'ar' ? 'rtl' : 'ltr' }}
+                                onClick={e => e.stopPropagation()}
+                            >
+                                <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-700">
+                                    <h3 className="font-black text-sm text-rose-600 dark:text-rose-400 flex items-center gap-2">
+                                        <Icon name="trash-2" size={17} />
+                                        <span>{lang === 'ar' ? 'حذف الحساب نهائياً' : 'Delete Account'}</span>
+                                    </h3>
+                                    <button type="button" disabled={deletingAccount} onClick={() => setOpenDeleteModal(false)} className="p-1.5 rounded-xl bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-200">
+                                        <Icon name="x" size={15} />
+                                    </button>
+                                </div>
+                                <p className="text-xs font-bold text-slate-600 dark:text-slate-300 leading-relaxed">
+                                    {lang === 'ar'
+                                        ? 'سيؤدي هذا الإجراء إلى حذف ملف حسابك نهائياً ولا يمكن التراجع عنه. للتأكيد اكتب كلمة: حذف'
+                                        : 'This permanently deletes your account profile and cannot be undone. Type DELETE to confirm:'}
+                                </p>
+                                <input
+                                    type="text"
+                                    value={deleteConfirmText}
+                                    onChange={e => setDeleteConfirmText(e.target.value)}
+                                    placeholder={lang === 'ar' ? 'اكتب: حذف' : 'Type: DELETE'}
+                                    className="w-full p-3 rounded-2xl bg-slate-50 dark:bg-slate-900 border border-rose-200 dark:border-rose-800 text-xs font-black text-center outline-none"
+                                />
+                                <div className="grid grid-cols-2 gap-2">
+                                    <button
+                                        type="button"
+                                        disabled={deletingAccount}
+                                        onClick={() => setOpenDeleteModal(false)}
+                                        className="py-2.5 rounded-xl bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200 font-black text-xs"
+                                    >
+                                        {lang === 'ar' ? 'إلغاء' : 'Cancel'}
+                                    </button>
+                                    <button
+                                        type="button"
+                                        disabled={deletingAccount}
+                                        onClick={handleDeleteOwnAccount}
+                                        className="py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-black text-xs disabled:opacity-60"
+                                    >
+                                        {deletingAccount ? (lang === 'ar' ? 'جاري الحذف...' : 'Deleting...') : (lang === 'ar' ? 'تأكيد الحذف' : 'Confirm Delete')}
+                                    </button>
                                 </div>
                             </div>
                         </div>
@@ -7981,11 +8283,34 @@
                     title: lang === 'ar' ? 'حذف الحركة المالية؟' : 'Delete Record?',
                     message: lang === 'ar' ? 'هل أنت متأكد من حذف هذا السجل المالي؟' : 'Are you sure you want to delete this record?',
                     onConfirm: async () => {
+                        let backupData = null;
+                        try {
+                            const snap = await db.collection(collection).doc(id).get();
+                            if (snap && snap.exists) backupData = { ...snap.data() };
+                        } catch (e) {}
                         await db.collection(collection).doc(id).delete();
                         if (window.AlOstaAuditLogger) {
                             window.AlOstaAuditLogger.logEvent(db, adminId, 'delete_transaction', collection, id, { by: adminId });
                         }
-                        addToast(lang === 'ar' ? 'تم الحذف' : 'Deleted');
+                        if (backupData) {
+                            addToast(lang === 'ar' ? 'تم الحذف' : 'Deleted', {
+                                actionLabel: lang === 'ar' ? 'تراجع' : 'Undo',
+                                duration: 6500,
+                                onAction: async () => {
+                                    try {
+                                        await db.collection(collection).doc(id).set(backupData);
+                                        if (window.AlOstaAuditLogger) {
+                                            window.AlOstaAuditLogger.logEvent(db, adminId, 'undo_delete_transaction', collection, id, { by: adminId });
+                                        }
+                                        addToast(lang === 'ar' ? 'تم التراجع واستعادة السجل ✓' : 'Restored ✓');
+                                    } catch (restoreErr) {
+                                        addToast(lang === 'ar' ? 'تعذرت الاستعادة' : 'Restore failed');
+                                    }
+                                }
+                            });
+                        } else {
+                            addToast(lang === 'ar' ? 'تم الحذف' : 'Deleted');
+                        }
                     }
                 });
                 setModals({ conf: true });
@@ -7997,13 +8322,18 @@
                     message: lang === 'ar' ? `هل أنت متأكد من إزالة ${w.name} من قائمة عمالك؟` : `Are you sure you want to remove ${w.name}?`,
                     onConfirm: async () => {
                         try {
-                            if (w.type === 'independent' || w.password) {
+                            const isIndependent = Boolean(w.type === 'independent' || w.password);
+                            const workerBackup = { ...w };
+                            delete workerBackup.id;
+                            const affectedProjectIds = data.projects
+                                .filter(p => p.workerIds && p.workerIds.includes(w.id))
+                                .map(p => p.id);
+
+                            if (isIndependent) {
                                 await db.collection('workers').doc(w.id).update({ adminId: firebase.firestore.FieldValue.delete(), isAvailable: true });
                                 const batch = db.batch();
-                                data.projects.forEach(p => {
-                                    if (p.workerIds && p.workerIds.includes(w.id)) {
-                                        batch.update(db.collection('projects').doc(p.id), { workerIds: firebase.firestore.FieldValue.arrayRemove(w.id) });
-                                    }
+                                affectedProjectIds.forEach(pid => {
+                                    batch.update(db.collection('projects').doc(pid), { workerIds: firebase.firestore.FieldValue.arrayRemove(w.id) });
                                 });
                                 await batch.commit();
                             } else {
@@ -8012,7 +8342,32 @@
                             if (window.AlOstaAuditLogger) {
                                 window.AlOstaAuditLogger.logEvent(db, adminId, 'remove_worker', 'workers', w.id, { workerName: w.name || '' });
                             }
-                            addToast(lang === 'ar' ? 'تمت إزالة العامل' : 'Removed');
+                            addToast(lang === 'ar' ? 'تمت إزالة العامل' : 'Removed', {
+                                actionLabel: lang === 'ar' ? 'تراجع' : 'Undo',
+                                duration: 6500,
+                                onAction: async () => {
+                                    try {
+                                        if (isIndependent) {
+                                            await db.collection('workers').doc(w.id).update({ adminId, isAvailable: Boolean(workerBackup.isAvailable) });
+                                            if (affectedProjectIds.length > 0) {
+                                                const rBatch = db.batch();
+                                                affectedProjectIds.forEach(pid => {
+                                                    rBatch.update(db.collection('projects').doc(pid), { workerIds: firebase.firestore.FieldValue.arrayUnion(w.id) });
+                                                });
+                                                await rBatch.commit();
+                                            }
+                                        } else {
+                                            await db.collection('workers').doc(w.id).set(workerBackup);
+                                        }
+                                        if (window.AlOstaAuditLogger) {
+                                            window.AlOstaAuditLogger.logEvent(db, adminId, 'undo_remove_worker', 'workers', w.id, { workerName: w.name || '' });
+                                        }
+                                        addToast(lang === 'ar' ? 'تم التراجع واستعادة العامل ✓' : 'Worker restored ✓');
+                                    } catch (restoreErr) {
+                                        addToast(lang === 'ar' ? 'تعذرت الاستعادة' : 'Restore failed');
+                                    }
+                                }
+                            });
                         } catch (e) { addToast('Error'); }
                     }
                 });
@@ -8913,7 +9268,7 @@
                                             </div>
                                         ) : (
                                             <div className="grid grid-cols-1 gap-3">
-                                                {data.projects.filter(p => (p.title || '').includes(search)).map(p => (
+                                                {data.projects.filter(p => !normalizeArabicSearch(search) || normalizeArabicSearch(p.title || '').includes(normalizeArabicSearch(search))).map(p => (
                                                     <div key={p.id} onClick={() => openProjectDetail(p)} className="bg-white/95 dark:bg-slate-800/95 p-3.5 rounded-2xl border border-slate-200/80 dark:border-slate-700 shadow-xs flex justify-between items-center btn-press transition-all cursor-pointer">
                                                         <div className="flex items-center gap-3">
                                                             <div className="w-12 h-12 bg-gradient-to-br from-indigo-50 to-violet-100 dark:from-indigo-900/60 dark:to-violet-900/40 text-indigo-600 dark:text-indigo-300 rounded-2xl flex items-center justify-center font-black text-xl shadow-inner border border-indigo-200/50 dark:border-indigo-800/50">
@@ -9028,6 +9383,36 @@
                                                 <div className="flex items-center gap-2">
                                                     <h4 className="font-black text-slate-700 dark:text-slate-200 text-xs">{tr('financialRec')}</h4>
                                                     <span className="text-[10px] bg-indigo-50 dark:bg-indigo-900/40 text-indigo-600 dark:text-indigo-300 px-2.5 py-0.5 rounded-full font-bold">{filteredHistory.length}</span>
+                                                    {filteredHistory.length > 0 && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => {
+                                                                haptic();
+                                                                const typeLabel = (t) => t === 'in' ? 'دفعة' : (t === 'adv' ? 'سلفة' : 'مواد/مصاريف');
+                                                                const rows = filteredHistory.map(h => [
+                                                                    h.date || '',
+                                                                    typeLabel(h.type),
+                                                                    h.note || h.item || h.workerName || '',
+                                                                    Number(h.amount || h.cost || 0)
+                                                                ]);
+                                                                exportRowsToExcelCsv(
+                                                                    `alosta_ledger_${selectedProject?.id || 'all'}_${todayStr()}.csv`,
+                                                                    ['التاريخ', 'النوع', 'التفاصيل', 'المبلغ (د.ع)'],
+                                                                    rows,
+                                                                    (ok, mode) => {
+                                                                        if (ok && mode === 'download') addToast(lang === 'ar' ? 'تم تصدير ملف Excel ✓' : 'Excel CSV exported ✓');
+                                                                        else if (ok && mode === 'copy') addToast(lang === 'ar' ? 'تم نسخ بيانات Excel للحافظة ✓' : 'CSV copied ✓');
+                                                                        else if (!ok) addToast(lang === 'ar' ? 'تعذّر التصدير' : 'Export failed');
+                                                                    }
+                                                                );
+                                                            }}
+                                                            className="px-2 py-1 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-black flex items-center gap-1 active:scale-95"
+                                                            title={lang === 'ar' ? 'تصدير السجل إلى Excel' : 'Export ledger to Excel'}
+                                                        >
+                                                            <Icon name="download" size={11} />
+                                                            <span>Excel</span>
+                                                        </button>
+                                                    )}
                                                 </div>
 
                                                 {/* Monthly Filter & Snapshot Archiver Selector */}
@@ -9864,10 +10249,10 @@
                                         .filter(p => prodCatFilter === 'all' || p.category === prodCatFilter)
                                         .filter(p => {
                                             if (!storeSearch.trim()) return true;
-                                            const q = storeSearch.trim().toLowerCase();
-                                            return String(p.name || '').toLowerCase().includes(q)
-                                                || String(p.brand || '').toLowerCase().includes(q)
-                                                || String(p.desc || '').toLowerCase().includes(q);
+                                            const q = normalizeArabicSearch(storeSearch);
+                                            return normalizeArabicSearch(p.name || '').includes(q)
+                                                || normalizeArabicSearch(p.brand || '').includes(q)
+                                                || normalizeArabicSearch(p.desc || '').includes(q);
                                         })
                                         .sort((a, b) => {
                                             if (prodSortMode === 'price_asc') return (Number(a.price) || 0) - (Number(b.price) || 0);
@@ -11093,21 +11478,52 @@
                                             <Icon name="wallet" className="text-indigo-600 dark:text-indigo-400" />
                                             <span>{tr('payroll')}</span>
                                         </h3>
-                                        <button
-                                            onClick={() => {
-                                                if (!requireProFeature(
-                                                    lang === 'ar' ? 'تصدير وطباعة كشوفات الحساب PDF 📄' : 'Export & Print PDF Payroll Reports 📄',
-                                                    lang === 'ar'
-                                                        ? 'ميزة استخراج وطباعة كشف الرواتب والسلف الرسمي (PDF) لمشاركته مع صاحب العمل مخصصة لباقة المقاول المحترف (Pro).'
-                                                        : 'Exporting and printing official PDF payroll reports is a Pro Contractor feature.'
-                                                )) return;
-                                                window.print();
-                                            }}
-                                            className="bg-indigo-600 text-white px-4 py-2 rounded-xl text-xs font-bold active:scale-95 flex items-center gap-1.5 shadow-sm"
-                                        >
-                                            <Icon name="download" size={14} />
-                                            <span>{tr('print')}</span>
-                                        </button>
+                                        <div className="flex items-center gap-2">
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    haptic();
+                                                    const rows = payrollRows.map(r => [
+                                                        r.w?.name || '',
+                                                        r.w?.specialty || '',
+                                                        r.d || 0,
+                                                        r.wg || 0,
+                                                        r.mReimb || 0,
+                                                        r.ad || 0,
+                                                        r.nt || 0
+                                                    ]);
+                                                    exportRowsToExcelCsv(
+                                                        `alosta_payroll_${todayStr()}.csv`,
+                                                        ['الاسم', 'المهنة', 'أيام الحضور', 'الأجور', 'تعويض مواد', 'السلف', 'الصافي (د.ع)'],
+                                                        rows,
+                                                        (ok, mode) => {
+                                                            if (ok && mode === 'download') addToast(lang === 'ar' ? 'تم تصدير كشف الرواتب Excel ✓' : 'Payroll Excel CSV exported ✓');
+                                                            else if (ok && mode === 'copy') addToast(lang === 'ar' ? 'تم نسخ كشف Excel للحافظة ✓' : 'CSV copied ✓');
+                                                            else if (!ok) addToast(lang === 'ar' ? 'تعذّر التصدير' : 'Export failed');
+                                                        }
+                                                    );
+                                                }}
+                                                className="bg-emerald-600 text-white px-3 py-2 rounded-xl text-xs font-bold active:scale-95 flex items-center gap-1 shadow-sm"
+                                            >
+                                                <Icon name="download" size={14} />
+                                                <span>Excel</span>
+                                            </button>
+                                            <button
+                                                onClick={() => {
+                                                    if (!requireProFeature(
+                                                        lang === 'ar' ? 'تصدير وطباعة كشوفات الحساب PDF 📄' : 'Export & Print PDF Payroll Reports 📄',
+                                                        lang === 'ar'
+                                                            ? 'ميزة استخراج وطباعة كشف الرواتب والسلف الرسمي (PDF) لمشاركته مع صاحب العمل مخصصة لباقة المقاول المحترف (Pro).'
+                                                            : 'Exporting and printing official PDF payroll reports is a Pro Contractor feature.'
+                                                    )) return;
+                                                    window.print();
+                                                }}
+                                                className="bg-indigo-600 text-white px-4 py-2 rounded-xl text-xs font-bold active:scale-95 flex items-center gap-1.5 shadow-sm"
+                                            >
+                                                <Icon name="download" size={14} />
+                                                <span>{tr('print')}</span>
+                                            </button>
+                                        </div>
                                     </div>
 
                                     {/* بطاقة مجموع الراتب الصافي المطلوب دفعه لكل العمال */}
@@ -13077,17 +13493,17 @@
                             const baseSelectableProds = (paintPickerState.showAllStoreProducts || showroomPaintProds.length === 0)
                                 ? allShowroomProds
                                 : showroomPaintProds;
-                            const prodQ = String(paintPickerState.productSearchQ || '').trim().toLowerCase();
+                            const prodQ = normalizeArabicSearch(paintPickerState.productSearchQ || '');
                             const selectableProds = baseSelectableProds.filter(p => {
                                 if (!prodQ) return true;
-                                return `${p.name || ''} ${p.brand || ''} ${p.unit || ''} ${p.desc || ''}`.toLowerCase().includes(prodQ);
+                                return normalizeArabicSearch(`${p.name || ''} ${p.brand || ''} ${p.unit || ''} ${p.desc || ''}`).includes(prodQ);
                             });
 
-                            const q = String(paintPickerState.searchQ || '').trim().toLowerCase();
+                            const q = normalizeArabicSearch(paintPickerState.searchQ || '');
                             const filteredSwatches = (activeBrand.colors || []).filter(c => {
                                 if (paintPickerState.shadeGroup !== 'all' && c.group !== paintPickerState.shadeGroup) return false;
                                 if (!q) return true;
-                                return c.code.toLowerCase().includes(q) || c.nameAr.toLowerCase().includes(q) || c.nameEn.toLowerCase().includes(q);
+                                return normalizeArabicSearch(c.code).includes(q) || normalizeArabicSearch(c.nameAr).includes(q) || normalizeArabicSearch(c.nameEn).includes(q);
                             });
 
                             const manualTrimmed = String(paintPickerState.customCode || '').trim();
@@ -16948,37 +17364,6 @@
                             </div>
                         )}
 
-                        {/* Google One-Tap / Credential Manager Sign-In Button */}
-                        {mode === 'login' && (
-                            <div className="mb-3 space-y-2.5">
-                                <button
-                                    type="button"
-                                    disabled={googleLoading || l || lockRemainingSec > 0}
-                                    onClick={handleGoogleSignInClick}
-                                    className="w-full py-3.5 px-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 text-slate-800 dark:text-white font-black text-xs shadow-sm flex items-center justify-center gap-2.5 active:scale-95 transition-all disabled:opacity-50"
-                                >
-                                    <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
-                                        <path fill="#4285F4" d="M23.49 12.27c0-.85-.08-1.68-.22-2.48H12v4.69h6.44a5.5 5.5 0 0 1-2.39 3.61v3h3.87c2.26-2.08 3.57-5.15 3.57-8.82z"/>
-                                        <path fill="#34A853" d="M12 24c3.24 0 5.95-1.07 7.93-2.91l-3.87-3c-1.07.72-2.45 1.15-4.06 1.15-3.12 0-5.77-2.11-6.72-4.95H1.28v3.11A12 12 0 0 0 12 24z"/>
-                                        <path fill="#FBBC05" d="M5.28 14.29a7.2 7.2 0 0 1 0-4.58V6.6H1.28a12 12 0 0 0 0 10.8l4-3.11z"/>
-                                        <path fill="#EA4335" d="M12 4.76c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.28 6.6l4 3.11c.95-2.84 3.6-4.95 6.72-4.95z"/>
-                                    </svg>
-                                    <span>
-                                        {googleLoading
-                                            ? (lang === 'ar' ? 'جاري التحقق عبر Google...' : 'Signing in with Google...')
-                                            : (lang === 'ar' ? 'المتابعة بحساب Google (موصى به)' : 'Continue with Google')}
-                                    </span>
-                                </button>
-                                <div className="flex items-center gap-2 px-1">
-                                    <div className="flex-1 h-px bg-slate-200 dark:bg-slate-700"></div>
-                                    <span className="text-[10px] font-bold text-slate-400">
-                                        {lang === 'ar' ? 'أو الدخول بالهاتف / كود التفعيل' : 'or use phone / code'}
-                                    </span>
-                                    <div className="flex-1 h-px bg-slate-200 dark:bg-slate-700"></div>
-                                </div>
-                            </div>
-                        )}
-
                         {mode === 'google_onboard' && pendingGoogleUser ? (
                             <form onSubmit={handleCompleteGoogleOnboard} className="space-y-2.5">
                                 <div className="p-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800/70 text-right space-y-1">
@@ -17374,6 +17759,37 @@
                                 )}
                             </button>
                         </form>
+                        )}
+
+                        {/* Google One-Tap / Credential Manager Sign-In Button */}
+                        {mode === 'login' && (
+                            <div className="mt-3 space-y-2.5">
+                                <div className="flex items-center gap-2 px-1">
+                                    <div className="flex-1 h-px bg-slate-200 dark:bg-slate-700"></div>
+                                    <span className="text-[10px] font-bold text-slate-400">
+                                        {lang === 'ar' ? 'أو المتابعة عبر' : 'or continue with'}
+                                    </span>
+                                    <div className="flex-1 h-px bg-slate-200 dark:bg-slate-700"></div>
+                                </div>
+                                <button
+                                    type="button"
+                                    disabled={googleLoading || l || lockRemainingSec > 0}
+                                    onClick={handleGoogleSignInClick}
+                                    className="w-full py-3.5 px-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 text-slate-800 dark:text-white font-black text-xs shadow-sm flex items-center justify-center gap-2.5 active:scale-95 transition-all disabled:opacity-50"
+                                >
+                                    <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+                                        <path fill="#4285F4" d="M23.49 12.27c0-.85-.08-1.68-.22-2.48H12v4.69h6.44a5.5 5.5 0 0 1-2.39 3.61v3h3.87c2.26-2.08 3.57-5.15 3.57-8.82z"/>
+                                        <path fill="#34A853" d="M12 24c3.24 0 5.95-1.07 7.93-2.91l-3.87-3c-1.07.72-2.45 1.15-4.06 1.15-3.12 0-5.77-2.11-6.72-4.95H1.28v3.11A12 12 0 0 0 12 24z"/>
+                                        <path fill="#FBBC05" d="M5.28 14.29a7.2 7.2 0 0 1 0-4.58V6.6H1.28a12 12 0 0 0 0 10.8l4-3.11z"/>
+                                        <path fill="#EA4335" d="M12 4.76c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.28 6.6l4 3.11c.95-2.84 3.6-4.95 6.72-4.95z"/>
+                                    </svg>
+                                    <span>
+                                        {googleLoading
+                                            ? (lang === 'ar' ? 'جاري التحقق عبر Google...' : 'Signing in with Google...')
+                                            : (lang === 'ar' ? 'المتابعة بحساب Google (موصى به)' : 'Continue with Google')}
+                                    </span>
+                                </button>
+                            </div>
                         )}
 
                         {mode !== 'google_onboard' && (
@@ -17837,7 +18253,8 @@
                 );
             }
 
-            const filteredProducts = products.filter(p => !searchQ || (p.name || '').includes(searchQ) || (p.brand || '').includes(searchQ));
+            const normSearchQ = normalizeArabicSearch(searchQ);
+            const filteredProducts = products.filter(p => !normSearchQ || normalizeArabicSearch(p.name || '').includes(normSearchQ) || normalizeArabicSearch(p.brand || '').includes(normSearchQ));
 
             return (
                 <div className="app-height overflow-y-auto bg-slate-100 dark:bg-slate-950 text-slate-800 dark:text-slate-100 pb-20" style={{ direction: 'rtl' }}>
@@ -18968,10 +19385,18 @@
             }, [theme]);
 
             const tr = (key) => translations[lang][key] || key;
-            const triggerToast = (m) => {
+            const triggerToast = (m, opts = null) => {
                 const id = Date.now() + Math.random();
-                setTs(x => [...x, { id, msg: m }]);
-                setTimeout(() => setTs(x => x.filter(y => y.id !== id)), 3000);
+                const dismiss = () => setTs(x => x.filter(y => y.id !== id));
+                const duration = (opts && Number(opts.duration) > 0) ? Number(opts.duration) : 3000;
+                setTs(x => [...x, {
+                    id,
+                    msg: m,
+                    actionLabel: opts?.actionLabel || '',
+                    onAction: opts?.onAction || null,
+                    dismiss
+                }]);
+                setTimeout(dismiss, duration);
             };
 
             useEffect(() => {

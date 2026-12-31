@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://waadpc90-ctrl.github.io/alosta-app/sitemap.xml

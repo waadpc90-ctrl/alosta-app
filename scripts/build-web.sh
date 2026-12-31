@@ -14,7 +14,7 @@ else
 fi
 
 echo "[2/3] Syncing web shells & compiled bundles to Android assets and public/ (Main App only on public/)..."
-cp index.html privacy-policy.html sw.js app/src/main/assets/
+cp index.html privacy-policy.html terms-of-use.html sw.js app/src/main/assets/
 if [ -f dashboard.html ]; then
   cp dashboard.html app/src/main/assets/
 fi
@@ -22,7 +22,7 @@ cp vendor/alosta-engine.js vendor/app-compiled.js app/src/main/assets/vendor/
 if [ -f vendor/dashboard-compiled.js ]; then
   cp vendor/dashboard-compiled.js app/src/main/assets/vendor/
 fi
-cp index.html download.html privacy-policy.html sw.js public/
+cp index.html download.html privacy-policy.html terms-of-use.html 404.html sitemap.xml robots.txt sw.js public/
 cp vendor/alosta-engine.js vendor/app-compiled.js public/vendor/
 rm -f public/dashboard.html public/vendor/dashboard-compiled.js public/AlOsta_Dashboard.apk public/AlOsta_All_APKs.zip
 
